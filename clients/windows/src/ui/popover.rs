@@ -1,7 +1,8 @@
 //! Floating Command Box popover (`PopoverWindow`): width 360 px.
 //!
 //! 1:1 port of `app/Sources/FreefallApp/PopoverView.swift`:
-//! - Header: DropMark + "Freefall" + live connection badge + Settings gear
+//! - Header: DropMark + "Freefall" + live connection badge + Settings gear + Hide (×) button
+//! - Auto-hides to background (keeping the cursor Drop overlay & tray running) when clicking outside, pressing Esc, or clicking ×
 //! - Brain note / Model offer banners (when relevant)
 //! - Ask input field + Mic toggle button + "Hold [shortcut] to talk" + Instant hint
 //! - Live toggle + `Dry-run | Background | Drive | Guide` segmented bar + Private app picker
@@ -17,14 +18,14 @@ use windows::Win32::Graphics::Gdi::{
     FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBRUSH, HFONT, InvalidateRect,
     PAINTSTRUCT,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect, GetWindowTextW,
     HMENU, KillTimer, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -48,6 +49,7 @@ const EN_CHANGE: u32 = 0x0300;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopoverAction {
     OpenSettings,
+    HidePopover,
     OpenHistory,
     OpenOnboarding,
     ToggleMic,
@@ -78,6 +80,8 @@ struct PopoverUi {
     hits: HitList<PopoverAction>,
     hovered: Option<PopoverAction>,
     visible: bool,
+    shown_at: Option<std::time::Instant>,
+    blur_hidden_at: Option<std::time::Instant>,
     on_event: Option<Box<dyn FnMut(PopoverHostEvent)>>,
     snapshot: PopoverSnapshot,
 }
@@ -229,6 +233,8 @@ pub fn create_popover(on_event: impl FnMut(PopoverHostEvent) + 'static) -> Resul
                 hits: HitList::default(),
                 hovered: None,
                 visible: false,
+                shown_at: None,
+                blur_hidden_at: None,
                 on_event: Some(Box::new(on_event)),
                 snapshot: PopoverSnapshot::default(),
             });
@@ -271,40 +277,57 @@ pub fn update_popover(snap: PopoverSnapshot) {
     }
 }
 
-pub fn toggle_popover() {
-    let info = POP.with(|c| {
+pub fn is_popover_visible() -> bool {
+    POP.with(|c| c.borrow().as_ref().is_some_and(|u| u.visible))
+}
+
+pub fn hide_popover(from_blur: bool) {
+    let hwnd = POP.with(|c| {
         let mut b = c.borrow_mut();
         let Some(ref mut ui) = *b else {
             return None;
         };
-        ui.visible = !ui.visible;
-        Some((ui.hwnd, ui.edit_hwnd, ui.visible))
+        if !ui.visible {
+            return None;
+        }
+        ui.visible = false;
+        ui.hovered = None;
+        ui.blur_hidden_at = from_blur.then(std::time::Instant::now);
+        Some(ui.hwnd)
     });
-    let Some((hwnd, edit_hwnd, visible)) = info else {
-        return;
-    };
-    unsafe {
-        if visible {
-            let wa = work_area();
-            let mut rc = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
-            let h = (rc.bottom - rc.top).clamp(320, (wa.bottom - wa.top - 20).max(320));
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8),
-                (wa.bottom - h - 12).max(wa.top + 8),
-                POPOVER_WIDTH,
-                h,
-                SWP_SHOWWINDOW,
-            );
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = SetFocus(Some(edit_hwnd));
-        } else {
+    if let Some(hwnd) = hwnd {
+        unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
+}
+
+pub fn toggle_popover() {
+    if is_popover_visible() {
+        hide_popover(false);
+    } else {
+        show_popover();
+    }
+}
+
+pub fn toggle_popover_from_tray() {
+    let suppress_reopen = POP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(ref mut ui) = *b else {
+            return false;
+        };
+        if !ui.visible
+            && let Some(t) = ui.blur_hidden_at.take()
+            && t.elapsed() < std::time::Duration::from_millis(350)
+        {
+            return true;
+        }
+        false
+    });
+    if suppress_reopen {
+        return;
+    }
+    toggle_popover();
 }
 
 pub fn clear_edit_text() {
@@ -318,9 +341,36 @@ pub fn clear_edit_text() {
 }
 
 pub fn show_popover() {
-    let is_vis = POP.with(|c| c.borrow().as_ref().is_some_and(|u| u.visible));
-    if !is_vis {
-        toggle_popover();
+    let info = POP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(ref mut ui) = *b else {
+            return None;
+        };
+        ui.visible = true;
+        ui.shown_at = Some(std::time::Instant::now());
+        ui.blur_hidden_at = None;
+        Some((ui.hwnd, ui.edit_hwnd))
+    });
+    let Some((hwnd, edit_hwnd)) = info else {
+        return;
+    };
+    unsafe {
+        let wa = work_area();
+        let mut rc = RECT::default();
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+        let h = (rc.bottom - rc.top).clamp(320, (wa.bottom - wa.top - 20).max(320));
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8),
+            (wa.bottom - h - 12).max(wa.top + 8),
+            POPOVER_WIDTH,
+            h,
+            SWP_SHOWWINDOW,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(edit_hwnd));
     }
 }
 
@@ -386,18 +436,25 @@ fn paint_popover(canvas: &Canvas, w: f32, h: f32) {
         paint_drop_mark(canvas, pad, y + 3.0, 16.0, dark);
         canvas.draw_text("Freefall", pad + 24.0, y, 80.0, 22.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
 
+        let close_x = w - pad - 22.0;
+        let gear_x = close_x - 26.0;
         let sc = s.status_color.unwrap_or_else(|| palette::INK3.resolve(dark));
         let (sl_w, _) = canvas.ctx.measure_text(&s.status_label, TypeStyle::Caption.size(), TypeStyle::Caption.weight(), false, 140.0);
-        let badge_x = w - pad - 28.0 - sl_w - 10.0;
+        let badge_x = gear_x - sl_w - 14.0;
         canvas.fill_circle(badge_x, y + 11.0, 3.0, sc);
         canvas.draw_text(&s.status_label, badge_x + 7.0, y, sl_w + 4.0, 22.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
 
-        let gear_x = w - pad - 22.0;
         if hovered == Some(PopoverAction::OpenSettings) {
             canvas.fill_circle(gear_x + 11.0, y + 11.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
         }
         canvas.draw_text_custom("⚙", gear_x, y, 22.0, 22.0, 14.0, 400, false, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
         ui.hits.push(gear_x, y, 22.0, 22.0, PopoverAction::OpenSettings);
+
+        if hovered == Some(PopoverAction::HidePopover) {
+            canvas.fill_circle(close_x + 11.0, y + 11.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
+        }
+        canvas.draw_text_custom("×", close_x, y - 0.5, 22.0, 22.0, 16.0, 400, false, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
+        ui.hits.push(close_x, y, 22.0, 22.0, PopoverAction::HidePopover);
         y += 34.0;
 
         // Brain status / problem banner
@@ -595,6 +652,10 @@ unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARA
         emit(PopoverHostEvent::Action(PopoverAction::SubmitAsk));
         return LRESULT(0);
     }
+    if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
+        emit(PopoverHostEvent::Action(PopoverAction::HidePopover));
+        return LRESULT(0);
+    }
     let orig = ORIG_EDIT_PROC.with(|c| *c.borrow());
     if let Some(p) = orig {
         let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
@@ -625,13 +686,30 @@ extern "system" fn popover_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 LRESULT(brush.0 as isize)
             })
         }
-        WM_CLOSE => {
-            POP.with(|c| {
-                if let Some(ref mut u) = *c.borrow_mut() {
-                    u.visible = false;
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == 0 {
+                let can_blur_hide = POP.with(|c| {
+                    c.borrow().as_ref().is_some_and(|u| {
+                        u.visible
+                            && u.shown_at
+                                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(150))
+                    })
+                });
+                if can_blur_hide {
+                    hide_popover(true);
                 }
-            });
-            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 == VK_ESCAPE.0 as usize {
+                hide_popover(false);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CLOSE => {
+            hide_popover(false);
             LRESULT(0)
         }
         WM_COMMAND => {

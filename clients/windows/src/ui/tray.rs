@@ -83,10 +83,15 @@ impl TrayIcon {
         }
     }
 
-    pub fn show_menu(&self, busy: bool) -> Option<TrayAction> {
+    pub fn show_menu(&self, busy: bool, popover_visible: bool) -> Option<TrayAction> {
         unsafe {
             let menu = CreatePopupMenu().ok()?;
-            let _ = AppendMenuW(menu, MF_STRING, TrayAction::TogglePopover as usize, w!("Open Freefall"));
+            let toggle_lbl = if popover_visible {
+                w!("Hide Freefall (Keep Mouse UI)")
+            } else {
+                w!("Open Freefall")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, TrayAction::TogglePopover as usize, toggle_lbl);
             if busy {
                 let _ = AppendMenuW(menu, MF_STRING, TrayAction::StopActive as usize, w!("Stop Active Run (Esc × 2)"));
             }

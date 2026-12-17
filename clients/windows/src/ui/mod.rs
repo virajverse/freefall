@@ -45,9 +45,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-    PostQuitMessage, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
+    GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_HOTKEY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 use windows::core::w;
 
@@ -60,13 +61,16 @@ use self::onboarding::{OnboardingCallbacks, open_onboarding, refresh_onboarding}
 use self::overlay::OverlayManager;
 use self::popover::{
     PopoverAction, PopoverHostEvent, PopoverSnapshot, clear_edit_text, create_popover,
-    pick_next_private_app, show_popover, toggle_popover, update_popover,
+    hide_popover, is_popover_visible, pick_next_private_app, show_popover, toggle_popover,
+    toggle_popover_from_tray, update_popover,
 };
 use self::session_bridge::{BridgeConfig, BridgeHandle, BridgeToUi, UiToBridge, WM_BRIDGE_EVENT};
 use self::settings::{SettingsCallbacks, SettingsTab, open_settings_at};
 use self::state::{AppState, CaptureScopeMode, new_uuid, set_active_theme_mode};
 use self::tray::{TrayAction, TrayIcon, WM_TRAY};
 use self::view_state::ConnectionStatus;
+
+const WM_REOPEN: u32 = WM_APP + 102;
 
 struct UiController {
     msg_hwnd: HWND,
@@ -79,6 +83,24 @@ struct UiController {
 
 thread_local! {
     static APP: RefCell<Option<UiController>> = const { RefCell::new(None) };
+}
+
+fn try_reopen_existing(kind: usize) -> bool {
+    unsafe {
+        let Ok(hwnd) = FindWindowExW(Some(HWND_MESSAGE), None, w!("FreefallMessageHost"), None) else {
+            return false;
+        };
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        let _ = PostMessageW(Some(hwnd), WM_REOPEN, WPARAM(kind), LPARAM(0));
+        true
+    }
 }
 
 pub fn run_ui() -> i32 {
@@ -95,6 +117,25 @@ pub fn run_ui() -> i32 {
                 eprintln!("self-test failed: {e}");
                 return 1;
             }
+        }
+    }
+
+    if !args.iter().any(|a| a == "--allow-multi") {
+        let kind: usize = if args.iter().any(|a| a == "--settings") {
+            1
+        } else if args.iter().any(|a| a == "--settings-keys") {
+            2
+        } else if args.iter().any(|a| a == "--settings-voice") {
+            3
+        } else if args.iter().any(|a| a == "--onboarding") {
+            4
+        } else if args.iter().any(|a| a == "--demo") {
+            5
+        } else {
+            0
+        };
+        if try_reopen_existing(kind) {
+            return 0;
         }
     }
 
@@ -143,7 +184,7 @@ pub fn run_ui() -> i32 {
             ost.buddy.speed = state.settings.buddy_speed();
         }
 
-        let tray = match TrayIcon::install(msg_hwnd, BuddyState::Idle, "Freefall — Ready") {
+        let tray = match TrayIcon::install(msg_hwnd, BuddyState::Idle, "Freefall — Ready (Click to open)") {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("tray failed: {e}");
@@ -289,7 +330,7 @@ fn sync_ui() {
         let act = ctrl.state.menu_activity();
         let disp = act.display_label();
         let tip = if disp == BuddyState::Idle {
-            "Freefall — Ready".to_string()
+            "Freefall — Ready (Click to open)".to_string()
         } else {
             format!("Freefall — {}", disp.word())
         };
@@ -365,9 +406,19 @@ fn handle_popover_event(ev: PopoverHostEvent) {
             });
         }
         PopoverHostEvent::Action(act) => match act {
-            PopoverAction::OpenSettings => trigger_settings(),
-            PopoverAction::OpenHistory => trigger_history(),
-            PopoverAction::OpenOnboarding => trigger_onboarding(),
+            PopoverAction::OpenSettings => {
+                hide_popover(false);
+                trigger_settings();
+            }
+            PopoverAction::HidePopover => hide_popover(false),
+            PopoverAction::OpenHistory => {
+                hide_popover(false);
+                trigger_history();
+            }
+            PopoverAction::OpenOnboarding => {
+                hide_popover(false);
+                trigger_onboarding();
+            }
             PopoverAction::ToggleMic => toggle_mic(),
             PopoverAction::SubmitAsk => {
                 let text = APP.with(|c| {
@@ -950,16 +1001,37 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_REOPEN => {
+            match wparam.0 {
+                1 => trigger_settings(),
+                2 => trigger_settings_tab(Some(SettingsTab::BrainKeys)),
+                3 => trigger_settings_tab(Some(SettingsTab::VoiceShortcuts)),
+                4 => trigger_onboarding(),
+                5 => {
+                    let _ = show_demo_window();
+                }
+                _ => {
+                    let need_ob = APP.with(|c| c.borrow().as_ref().is_some_and(|x| !x.state.settings.onboarded));
+                    if need_ob {
+                        trigger_onboarding();
+                    } else {
+                        show_popover();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
-                toggle_popover();
+                toggle_popover_from_tray();
             } else if ev == WM_RBUTTONUP {
+                let pop_vis = is_popover_visible();
                 let (busy, act) = APP.with(|c| {
                     let b = c.borrow();
                     if let Some(ref ctrl) = *b {
                         let busy = ctrl.state.label.busy();
-                        (busy, ctrl.tray.show_menu(busy))
+                        (busy, ctrl.tray.show_menu(busy, pop_vis))
                     } else {
                         (false, None)
                     }
