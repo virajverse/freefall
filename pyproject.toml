@@ -102,6 +102,12 @@ dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", 
 [project.scripts]
 freefall = "freefall.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/virajverse/freefall"
+Repository = "https://github.com/virajverse/freefall"
+Issues = "https://github.com/virajverse/freefall/issues"
+Releases = "https://github.com/virajverse/freefall/releases"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

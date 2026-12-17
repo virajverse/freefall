@@ -499,11 +499,11 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## FAQ
 
-**Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
+**Do I need an API key?** Not to try it: the Demo model runs offline, local models via Ollama / LM Studio need no key, and **Edge-TTS (322+ voices)** / **Free Google STT** / **Local Whisper** need zero API keys. For cloud models, one **Gemini**, **Groq**, or **OpenRouter** free-tier key is enough — saving your key in **Settings → Brain & Keys** automatically fetches live free models with each model's role (`Screen (Brain)`, `Voice (STT)`, `Live Voice`) and pairs matching Speech-to-Text for single-key setups.
 
-**Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
+**Where do my keys go?** Encrypted locally in your OS secret store (**Windows DPAPI** `%APPDATA%\Freefall\keys.dpapi` on Windows, or login **Keychain** on macOS) and passed only to the loopback brain process via environment variables. Keys are never written to plaintext config files or logs, and provider errors that echo a key are scrubbed before being shown or logged.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my computer?** Only what you choose to send: your screen (or a single Private app window), push-to-talk / Live audio when speaking, and active window metadata to your chosen model provider. See [What leaves your computer](#what-leaves-your-computer). There is zero telemetry. Pick Ollama / LM Studio + Local Whisper / Windows Offline TTS if nothing should leave your machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 
@@ -531,6 +531,11 @@ Pull requests are welcome. Tests run offline with no network and no real input. 
 ```bash
 make test                     # Python tests, then Swift tests (CI runs the same on macOS)
 ```
+
+## Maintainers & Attribution
+
+- **Windows 10/11 Native UI, Edge-TTS, Whisper STT & v3.0 Release:** Maintained in [`virajverse/freefall`](https://github.com/virajverse/freefall) (`docs/release-notes/v3.0.0.md`).
+- **Upstream Core & macOS Foundation:** Originated in [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) with the Freefall contributors (`docs/release-notes/v0.2.0.md`).
 
 ## License
 
