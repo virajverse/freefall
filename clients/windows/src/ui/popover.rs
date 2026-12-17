@@ -240,62 +240,71 @@ pub fn create_popover(on_event: impl FnMut(PopoverHostEvent) + 'static) -> Resul
 
 pub fn update_popover(snap: PopoverSnapshot) {
     let target_h = compute_height(&snap);
-    POP.with(|c| {
+    let info = POP.with(|c| {
         let mut b = c.borrow_mut();
         let Some(ref mut ui) = *b else {
-            return;
+            return None;
         };
         let dark = snap.dark;
         let hwnd = ui.hwnd;
+        let edit_hwnd = ui.edit_hwnd;
         let edit_y = compute_edit_y(&snap);
         ui.snapshot = snap;
-        unsafe {
-            let mut rc = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
-            let wa = work_area();
-            let cur_h = rc.bottom - rc.top;
-            if (cur_h - target_h).abs() > 2 {
-                let new_y = rc.top.min((wa.bottom - target_h - 12).max(wa.top + 8));
-                let new_x = rc.left.clamp(wa.left + 8, (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8));
-                let _ = SetWindowPos(hwnd, None, new_x, new_y, POPOVER_WIDTH, target_h, SWP_NOACTIVATE);
-            }
-            let _ = SetWindowPos(ui.edit_hwnd, None, 52, edit_y, POPOVER_WIDTH - 76, 22, SWP_NOACTIVATE);
-            style_window_frame(hwnd, dark);
-            let _ = InvalidateRect(Some(hwnd), None, false);
-        }
+        Some((hwnd, edit_hwnd, dark, edit_y))
     });
+    let Some((hwnd, edit_hwnd, dark, edit_y)) = info else {
+        return;
+    };
+    unsafe {
+        let mut rc = RECT::default();
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+        let wa = work_area();
+        let cur_h = rc.bottom - rc.top;
+        if (cur_h - target_h).abs() > 2 {
+            let new_y = rc.top.min((wa.bottom - target_h - 12).max(wa.top + 8));
+            let new_x = rc.left.clamp(wa.left + 8, (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8));
+            let _ = SetWindowPos(hwnd, None, new_x, new_y, POPOVER_WIDTH, target_h, SWP_NOACTIVATE);
+        }
+        let _ = SetWindowPos(edit_hwnd, None, 52, edit_y, POPOVER_WIDTH - 76, 22, SWP_NOACTIVATE);
+        style_window_frame(hwnd, dark);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
 }
 
 pub fn toggle_popover() {
-    POP.with(|c| {
+    let info = POP.with(|c| {
         let mut b = c.borrow_mut();
         let Some(ref mut ui) = *b else {
-            return;
+            return None;
         };
         ui.visible = !ui.visible;
-        unsafe {
-            if ui.visible {
-                let wa = work_area();
-                let mut rc = RECT::default();
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(ui.hwnd, &mut rc);
-                let h = (rc.bottom - rc.top).clamp(320, (wa.bottom - wa.top - 20).max(320));
-                let _ = SetWindowPos(
-                    ui.hwnd,
-                    None,
-                    (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8),
-                    (wa.bottom - h - 12).max(wa.top + 8),
-                    POPOVER_WIDTH,
-                    h,
-                    SWP_SHOWWINDOW,
-                );
-                let _ = ShowWindow(ui.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(ui.hwnd);
-                let _ = SetFocus(Some(ui.edit_hwnd));
-            } else {
-                let _ = ShowWindow(ui.hwnd, SW_HIDE);
-            }
-        }
+        Some((ui.hwnd, ui.edit_hwnd, ui.visible))
     });
+    let Some((hwnd, edit_hwnd, visible)) = info else {
+        return;
+    };
+    unsafe {
+        if visible {
+            let wa = work_area();
+            let mut rc = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+            let h = (rc.bottom - rc.top).clamp(320, (wa.bottom - wa.top - 20).max(320));
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8),
+                (wa.bottom - h - 12).max(wa.top + 8),
+                POPOVER_WIDTH,
+                h,
+                SWP_SHOWWINDOW,
+            );
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(Some(edit_hwnd));
+        } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
 }
 
 pub fn clear_edit_text() {
@@ -309,13 +318,10 @@ pub fn clear_edit_text() {
 }
 
 pub fn show_popover() {
-    POP.with(|c| {
-        let is_vis = c.borrow().as_ref().is_some_and(|u| u.visible);
-        if !is_vis {
-            drop(c.borrow());
-            toggle_popover();
-        }
-    });
+    let is_vis = POP.with(|c| c.borrow().as_ref().is_some_and(|u| u.visible));
+    if !is_vis {
+        toggle_popover();
+    }
 }
 
 fn answer_body_height(answer: &str) -> i32 {
@@ -647,9 +653,9 @@ extern "system" fn popover_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             POP.with(|c| {
                 if let Some(ref mut u) = *c.borrow_mut() {
                     u.visible = false;
-                    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
                 }
             });
+            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
             LRESULT(0)
         }
         WM_COMMAND => {

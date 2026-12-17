@@ -71,21 +71,31 @@ pub fn open_share_dialog(record: &TaskRecord, on_copy: impl FnMut(&str) + 'stati
     let transcript = format_transcript(record);
     let json_blob = serde_json::to_string_pretty(record).unwrap_or_default();
     let title = record.title.clone();
-    SHARE.with(|c| {
+    let mut on_copy_opt: Option<Box<dyn FnMut(&str)>> = Some(Box::new(on_copy));
+    let existing = SHARE.with(|c| {
         if let Some(ref mut st) = *c.borrow_mut() {
-            st.title = title;
-            st.transcript = transcript;
-            st.json_blob = json_blob;
+            st.title = title.clone();
+            st.transcript = transcript.clone();
+            st.json_blob = json_blob.clone();
             st.note.clear();
-            st.on_copy = Box::new(on_copy);
-            style_window_frame(st.hwnd, resolve_dark(active_theme_mode()));
-            unsafe {
-                let _ = ShowWindow(st.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(st.hwnd);
-                let _ = InvalidateRect(Some(st.hwnd), None, false);
+            if let Some(cb_box) = on_copy_opt.take() {
+                st.on_copy = cb_box;
             }
-            return;
+            Some(st.hwnd)
+        } else {
+            None
         }
+    });
+    if let Some(hwnd) = existing {
+        style_window_frame(hwnd, resolve_dark(active_theme_mode()));
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        return;
+    }
+    SHARE.with(|c| {
         unsafe {
             let class = w!("FreefallShare");
             let wc = WNDCLASSW {
@@ -124,7 +134,7 @@ pub fn open_share_dialog(record: &TaskRecord, on_copy: impl FnMut(&str) + 'stati
                     note: String::new(),
                     hovered: None,
                     hits: HitList::default(),
-                    on_copy: Box::new(on_copy),
+                    on_copy: on_copy_opt.take().unwrap_or_else(|| Box::new(|_| {})),
                 });
             }
         }

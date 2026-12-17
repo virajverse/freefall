@@ -46,7 +46,7 @@ struct HistState {
     step_scroll: usize,
     hovered: Option<HistHit>,
     hits: HitList<HistHit>,
-    cb: HistoryCallbacks,
+    cb: Option<HistoryCallbacks>,
 }
 
 thread_local! {
@@ -54,16 +54,25 @@ thread_local! {
 }
 
 pub fn open_history(tasks: Vec<TaskRecord>, cb: HistoryCallbacks) {
-    HIST.with(|c| {
+    let mut cb_opt = Some(cb);
+    let existing = HIST.with(|c| {
         if let Some(ref mut st) = *c.borrow_mut() {
-            st.tasks = tasks;
-            unsafe {
-                let _ = ShowWindow(st.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(st.hwnd);
-                let _ = InvalidateRect(Some(st.hwnd), None, false);
-            }
-            return;
+            st.tasks = tasks.clone();
+            st.cb = cb_opt.take();
+            Some(st.hwnd)
+        } else {
+            None
         }
+    });
+    if let Some(hwnd) = existing {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        return;
+    }
+    HIST.with(|c| {
         unsafe {
             let class = w!("FreefallHistory");
             let wc = WNDCLASSW {
@@ -102,7 +111,7 @@ pub fn open_history(tasks: Vec<TaskRecord>, cb: HistoryCallbacks) {
                     step_scroll: 0,
                     hovered: None,
                     hits: HitList::default(),
-                    cb,
+                    cb: cb_opt.take(),
                 });
             }
         }
@@ -295,33 +304,57 @@ extern "system" fn hist_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         });
                     }
                     HistHit::ClearAll => {
-                        HIST.with(|c| {
+                        let cb = HIST.with(|c| {
                             if let Some(ref mut s) = *c.borrow_mut() {
                                 s.tasks.clear();
                                 s.selected = 0;
-                                (s.cb.on_clear)();
+                                s.cb.take()
+                            } else {
+                                None
                             }
                         });
+                        if let Some(mut cbs) = cb {
+                            (cbs.on_clear)();
+                            HIST.with(|c| {
+                                if let Some(ref mut s) = *c.borrow_mut() {
+                                    s.cb = Some(cbs);
+                                }
+                            });
+                        }
                     }
                     HistHit::ReplaySelected => {
-                        HIST.with(|c| {
+                        let item = HIST.with(|c| {
                             if let Some(ref mut s) = *c.borrow_mut()
                                 && let Some(rec) = s.tasks.get(s.selected)
                             {
                                 let t = rec.title.clone();
-                                (s.cb.on_replay)(t);
+                                s.cb.take().map(|cb| (cb, t))
+                            } else {
+                                None
                             }
                         });
+                        if let Some((mut cbs, t)) = item {
+                            (cbs.on_replay)(t);
+                            HIST.with(|c| {
+                                if let Some(ref mut s) = *c.borrow_mut() {
+                                    s.cb = Some(cbs);
+                                }
+                            });
+                        }
                     }
                     HistHit::ShareSelected => {
                         let rec = HIST.with(|c| c.borrow().as_ref().and_then(|s| s.tasks.get(s.selected).cloned()));
                         if let Some(r) = rec {
                             open_share_dialog(&r, |txt| {
-                                HIST.with(|c| {
-                                    if let Some(ref mut s) = *c.borrow_mut() {
-                                        (s.cb.on_copy)(txt.to_string());
-                                    }
-                                });
+                                let cb = HIST.with(|c| c.borrow_mut().as_mut().and_then(|s| s.cb.take()));
+                                if let Some(mut cbs) = cb {
+                                    (cbs.on_copy)(txt.to_string());
+                                    HIST.with(|c| {
+                                        if let Some(ref mut s) = *c.borrow_mut() {
+                                            s.cb = Some(cbs);
+                                        }
+                                    });
+                                }
                             });
                         }
                     }

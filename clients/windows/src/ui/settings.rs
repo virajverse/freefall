@@ -194,7 +194,7 @@ struct SettingsUi {
     notes_store: AppNotesStore,
     hovered: Option<SetHit>,
     hits: HitList<SetHit>,
-    cb: SettingsCallbacks,
+    cb: Option<SettingsCallbacks>,
 }
 
 thread_local! {
@@ -206,27 +206,41 @@ pub fn open_settings(settings: Settings, cb: SettingsCallbacks) {
 }
 
 pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb: SettingsCallbacks) {
-    SET.with(|c| {
+    let mut cb_opt = Some(cb);
+    let existing = SET.with(|c| {
         if let Some(ref mut st) = *c.borrow_mut() {
-            st.settings = settings;
-            st.cb = cb;
+            st.settings = settings.clone();
+            st.cb = cb_opt.take();
             if let Some(t) = initial_tab {
                 st.tab = t;
             }
             populate_brain_fields(st);
             populate_voice_fields(st);
-            if st.tab == SettingsTab::VoiceShortcuts {
-                refresh_voice_statuses_async(st.hwnd);
-            }
-            sync_child_controls(st);
-            style_window_frame(st.hwnd, resolve_dark(st.settings.theme_mode()));
-            unsafe {
-                let _ = ShowWindow(st.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(st.hwnd);
-                let _ = InvalidateRect(Some(st.hwnd), None, false);
-            }
-            return;
+            let want_voice = st.tab == SettingsTab::VoiceShortcuts;
+            let dark = resolve_dark(st.settings.theme_mode());
+            Some((st.hwnd, dark, want_voice))
+        } else {
+            None
         }
+    });
+    if let Some((hwnd, dark, want_voice)) = existing {
+        SET.with(|c| {
+            if let Some(ref st) = *c.borrow() {
+                sync_child_controls(st);
+            }
+        });
+        style_window_frame(hwnd, dark);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        if want_voice {
+            refresh_voice_statuses_async(hwnd);
+        }
+        return;
+    }
+    SET.with(|c| {
         unsafe {
             let class = w!("FreefallSettings");
             let wc = WNDCLASSW {
@@ -344,7 +358,7 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
                     notes_store: AppNotesStore::load(),
                     hovered: None,
                     hits: HitList::default(),
-                    cb,
+                    cb: cb_opt.take(),
                 };
                 populate_brain_fields(&ui);
                 populate_voice_fields(&ui);
@@ -1145,18 +1159,18 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u32;
-            let handled = SET.with(|c| {
+            let (handled, notify_cb) = SET.with(|c| {
                 let mut b = c.borrow_mut();
                 let Some(ref mut s) = *b else {
-                    return false;
+                    return (false, None);
                 };
                 if !s.recorder.recording_open && !s.recorder.recording_talk {
-                    return false;
+                    return (false, None);
                 }
                 if vk == 0x1B {
                     s.recorder.recording_open = false;
                     s.recorder.recording_talk = false;
-                    return true;
+                    return (true, None);
                 }
                 let ctrl = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) & (1 << 15) as i16) != 0 };
                 let shift = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) & (1 << 15) as i16) != 0 };
@@ -1169,11 +1183,20 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     }
                     s.recorder.recording_open = false;
                     s.recorder.recording_talk = false;
-                    (s.cb.on_changed)(s.settings.clone());
-                    return true;
+                    let snap = s.settings.clone();
+                    let cb = s.cb.take();
+                    return (true, cb.map(|c| (c, snap)));
                 }
-                false
+                (false, None)
             });
+            if let Some((mut cbs, snap)) = notify_cb {
+                (cbs.on_changed)(snap);
+                SET.with(|c| {
+                    if let Some(ref mut s) = *c.borrow_mut() {
+                        s.cb = Some(cbs);
+                    }
+                });
+            }
             if handled {
                 unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
             }
@@ -1184,14 +1207,15 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let hit = SET.with(|c| c.borrow().as_ref().and_then(|s| s.hits.hit(x, y)));
             if let Some(h) = hit {
-                SET.with(|c| {
+                let (resync, theme_dark, consent_needed, taken_cb, snap) = SET.with(|c| {
                     let mut b = c.borrow_mut();
                     let Some(ref mut s) = *b else {
-                        return;
+                        return (false, None, false, None, None);
                     };
                     let mut notify = true;
                     let mut resync = false;
-                    match h {
+                    let mut consent_needed = false;
+                    match h.clone() {
                         SetHit::Tab(t) => {
                             s.tab = t;
                             if t == SettingsTab::VoiceShortcuts {
@@ -1208,7 +1232,6 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             };
                             let tm = s.settings.theme_mode();
                             set_active_theme_mode(tm);
-                            style_window_frame(s.hwnd, resolve_dark(tm));
                         }
                         SetHit::ToggleAutoStart => s.settings.auto_start_brain = !s.settings.auto_start_brain,
                         SetHit::ToggleMemory => s.settings.memory_enabled = !s.settings.memory_enabled,
@@ -1223,7 +1246,7 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         }
                         SetHit::ToggleDriveConsent => {
                             if !s.settings.drive_consent {
-                                (s.cb.on_request_drive_consent)();
+                                consent_needed = true;
                                 notify = false;
                             } else {
                                 s.settings.drive_consent = false;
@@ -1536,13 +1559,37 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             s.brain_note = "Switched to ChatGPT Plan (uses local Codex CLI).".into();
                         }
                     }
-                    if resync {
-                        sync_child_controls(s);
-                    }
-                    if notify {
-                        (s.cb.on_changed)(s.settings.clone());
-                    }
+                    let theme_dark = if matches!(h, SetHit::CycleTheme) {
+                        Some(resolve_dark(s.settings.theme_mode()))
+                    } else {
+                        None
+                    };
+                    let taken_cb = if notify || consent_needed { s.cb.take() } else { None };
+                    let snap = if notify { Some(s.settings.clone()) } else { None };
+                    (resync, theme_dark, consent_needed, taken_cb, snap)
                 });
+                if resync {
+                    SET.with(|c| {
+                        if let Some(ref s) = *c.borrow() {
+                            sync_child_controls(s);
+                        }
+                    });
+                }
+                if let Some(dark) = theme_dark {
+                    style_window_frame(hwnd, dark);
+                }
+                if let Some(mut cbs) = taken_cb {
+                    if consent_needed {
+                        (cbs.on_request_drive_consent)();
+                    } else if let Some(s) = snap {
+                        (cbs.on_changed)(s);
+                    }
+                    SET.with(|c| {
+                        if let Some(ref mut s) = *c.borrow_mut() {
+                            s.cb = Some(cbs);
+                        }
+                    });
+                }
                 unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
             }
             LRESULT(0)

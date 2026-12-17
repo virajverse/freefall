@@ -75,7 +75,7 @@ struct ObState {
     practice_step: usize,
     hovered: Option<ObHit>,
     hits: HitList<ObHit>,
-    cb: OnboardingCallbacks,
+    cb: Option<OnboardingCallbacks>,
 }
 
 thread_local! {
@@ -96,26 +96,33 @@ pub fn open_onboarding(
     open_hotkey: String,
     cb: OnboardingCallbacks,
 ) {
-    OB.with(|cell| {
+    let existing_hwnd = OB.with(|cell| {
         if let Some(ref mut st) = *cell.borrow_mut() {
-            st.capture_mode = capture_mode;
-            st.private_app = private_app;
-            st.provider = provider;
+            st.capture_mode = capture_mode.clone();
+            st.private_app = private_app.clone();
+            st.provider = provider.clone();
             st.voice_on = voice_on;
-            st.stt = stt;
-            st.tts_engine = tts_engine;
-            st.tts_voice = tts_voice;
-            st.tts_rate = tts_rate;
-            st.tts_server_url = tts_server_url;
-            st.talk_hotkey = talk_hotkey;
-            st.open_hotkey = open_hotkey;
-            unsafe {
-                let _ = ShowWindow(st.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(st.hwnd);
-                let _ = InvalidateRect(Some(st.hwnd), None, false);
-            }
-            return;
+            st.stt = stt.clone();
+            st.tts_engine = tts_engine.clone();
+            st.tts_voice = tts_voice.clone();
+            st.tts_rate = tts_rate.clone();
+            st.tts_server_url = tts_server_url.clone();
+            st.talk_hotkey = talk_hotkey.clone();
+            st.open_hotkey = open_hotkey.clone();
+            Some(st.hwnd)
+        } else {
+            None
         }
+    });
+    if let Some(hwnd) = existing_hwnd {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        return;
+    }
+    OB.with(|cell| {
         unsafe {
             let class = w!("FreefallOnboarding");
             let wc = WNDCLASSW {
@@ -163,7 +170,7 @@ pub fn open_onboarding(
                     practice_step: 0,
                     hovered: None,
                     hits: HitList::default(),
-                    cb,
+                    cb: Some(cb),
                 });
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
@@ -185,7 +192,7 @@ pub fn refresh_onboarding(
     talk_hotkey: String,
     open_hotkey: String,
 ) {
-    OB.with(|cell| {
+    let hwnd = OB.with(|cell| {
         if let Some(ref mut st) = *cell.borrow_mut() {
             st.capture_mode = capture_mode;
             st.private_app = private_app;
@@ -198,12 +205,17 @@ pub fn refresh_onboarding(
             st.tts_server_url = tts_server_url;
             st.talk_hotkey = talk_hotkey;
             st.open_hotkey = open_hotkey;
-            style_window_frame(st.hwnd, resolve_dark(active_theme_mode()));
-            unsafe {
-                let _ = InvalidateRect(Some(st.hwnd), None, false);
-            }
+            Some(st.hwnd)
+        } else {
+            None
         }
     });
+    if let Some(hwnd) = hwnd {
+        style_window_frame(hwnd, resolve_dark(active_theme_mode()));
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
 }
 
 fn paint_ob(canvas: &Canvas, w: f32, h: f32, dark: bool) {
@@ -413,17 +425,26 @@ extern "system" fn ob_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         WM_KEYDOWN => {
             let vk = wparam.0 as u32;
             if vk == 0x0D {
+                let mut cb = None;
                 let mut close_now = false;
                 OB.with(|c| {
                     if let Some(ref mut st) = *c.borrow_mut() {
                         if st.step >= 4 {
-                            (st.cb.on_finish)();
+                            cb = st.cb.take();
                             close_now = true;
                         } else {
                             st.step += 1;
                         }
                     }
                 });
+                if let Some(mut cbs) = cb {
+                    (cbs.on_finish)();
+                    OB.with(|c| {
+                        if let Some(ref mut st) = *c.borrow_mut() {
+                            st.cb = Some(cbs);
+                        }
+                    });
+                }
                 if close_now {
                     unsafe { let _ = DestroyWindow(hwnd); }
                 } else {
@@ -440,24 +461,33 @@ extern "system" fn ob_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let hit = OB.with(|c| c.borrow().as_ref().and_then(|s| s.hits.hit(x, y)));
-            let mut close_now = false;
             if let Some(h) = hit {
-                OB.with(|c| {
+                enum ObEffect {
+                    None,
+                    Finish,
+                    Scope(CaptureScopeMode, String),
+                    Provider(String),
+                    ToggleVoice,
+                    OpenKeys,
+                    OpenVoice,
+                }
+                let (effect, cb) = OB.with(|c| {
+                    let mut eff = ObEffect::None;
+                    let mut taken_cb = None;
                     if let Some(ref mut st) = *c.borrow_mut() {
                         match h {
                             ObHit::Tab(i) => st.step = i.min(4),
                             ObHit::Back => st.step = st.step.saturating_sub(1),
                             ObHit::Next => {
                                 if st.step >= 4 {
-                                    (st.cb.on_finish)();
-                                    close_now = true;
+                                    eff = ObEffect::Finish;
                                 } else {
                                     st.step += 1;
                                 }
                             }
                             ObHit::ShareScreen => {
                                 st.capture_mode = CaptureScopeMode::Screen;
-                                (st.cb.on_select_scope)(st.capture_mode, st.private_app.clone());
+                                eff = ObEffect::Scope(st.capture_mode, st.private_app.clone());
                             }
                             ObHit::SharePrivate | ObHit::CyclePrivateApp => {
                                 st.capture_mode = CaptureScopeMode::App;
@@ -470,15 +500,15 @@ extern "system" fn ob_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                         .unwrap_or(0);
                                     st.private_app = apps[idx].exe_name.clone();
                                 }
-                                (st.cb.on_select_scope)(st.capture_mode, st.private_app.clone());
+                                eff = ObEffect::Scope(st.capture_mode, st.private_app.clone());
                             }
                             ObHit::SelectModel(p) => {
                                 st.provider = p.clone();
-                                (st.cb.on_select_provider)(p);
+                                eff = ObEffect::Provider(p);
                             }
                             ObHit::ToggleVoice => {
                                 st.voice_on = !st.voice_on;
-                                (st.cb.on_toggle_voice)();
+                                eff = ObEffect::ToggleVoice;
                             }
                             ObHit::TestVoice => {
                                 super::tts_win::test_speak(
@@ -491,11 +521,35 @@ extern "system" fn ob_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                 );
                             }
                             ObHit::RunPractice => st.practice_step = (st.practice_step + 1) % 3,
-                            ObHit::OpenSettingsKeys => (st.cb.on_open_key_settings)(),
-                            ObHit::OpenSettingsVoice => (st.cb.on_open_voice_settings)(),
+                            ObHit::OpenSettingsKeys => eff = ObEffect::OpenKeys,
+                            ObHit::OpenSettingsVoice => eff = ObEffect::OpenVoice,
+                        }
+                        if !matches!(eff, ObEffect::None) {
+                            taken_cb = st.cb.take();
                         }
                     }
+                    (eff, taken_cb)
                 });
+                let mut close_now = false;
+                if let Some(mut cbs) = cb {
+                    match effect {
+                        ObEffect::Finish => {
+                            (cbs.on_finish)();
+                            close_now = true;
+                        }
+                        ObEffect::Scope(cm, pa) => (cbs.on_select_scope)(cm, pa),
+                        ObEffect::Provider(p) => (cbs.on_select_provider)(p),
+                        ObEffect::ToggleVoice => (cbs.on_toggle_voice)(),
+                        ObEffect::OpenKeys => (cbs.on_open_key_settings)(),
+                        ObEffect::OpenVoice => (cbs.on_open_voice_settings)(),
+                        ObEffect::None => {}
+                    }
+                    OB.with(|c| {
+                        if let Some(ref mut st) = *c.borrow_mut() {
+                            st.cb = Some(cbs);
+                        }
+                    });
+                }
                 if close_now {
                     unsafe { let _ = DestroyWindow(hwnd); }
                     return LRESULT(0);
