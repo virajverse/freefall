@@ -137,11 +137,25 @@ fn push_ui(inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize, ev: Bridge
 
 struct ManagedBrain {
     child: Child,
+    url: String,
 }
 
 impl Drop for ManagedBrain {
     fn drop(&mut self) {
+        let pid = self.child.id();
+        drop(self.child.stdin.take());
         let _ = self.child.kill();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(0x0800_0000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = self.child.wait();
     }
 }
@@ -227,14 +241,28 @@ fn brain_fingerprint(cfg: &BridgeConfig, ks: &KeyStore) -> BrainFingerprint {
     )
 }
 
+fn pick_free_loopback_addr() -> Option<SocketAddr> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+}
+
 fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize) -> Result<Option<ManagedBrain>, String> {
-    let addr: SocketAddr = loopback_addr(&cfg.brain_url)?;
-    if crate::brain::listening(addr) {
-        return Ok(None);
-    }
+    let requested_addr: SocketAddr = loopback_addr(&cfg.brain_url)?;
+    let is_default_url = cfg.brain_url.trim() == freefall_protocol::DEFAULT_BRAIN_URL;
     if !cfg.auto_start_brain {
+        if crate::brain::listening(requested_addr) {
+            return Ok(None);
+        }
         return Err(format!("No brain listening at {}", cfg.brain_url));
     }
+    if !is_default_url && crate::brain::listening(requested_addr) {
+        return Ok(None);
+    }
+    // Always bind a dedicated free loopback port for managed brains so another
+    // local service (e.g. port 8765) or a restarting previous brain never collides.
+    let addr = pick_free_loopback_addr().unwrap_or(requested_addr);
+    let url = format!("ws://{addr}/v1/session");
     let Some(python) = find_python_for_brain() else {
         return Err("Cannot find bundled or .venv Python to start `freefall serve`.".into());
     };
@@ -247,7 +275,7 @@ fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToU
         .env_remove("FREEFALL_OWNER_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if !cfg.provider.is_empty() {
         cmd.arg("--provider").arg(&cfg.provider);
     }
@@ -281,14 +309,38 @@ fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToU
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().map_err(|e| format!("cannot start brain: {e}"))?;
+    let err_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let buf_ref = err_lines.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Ok(mut g) = buf_ref.lock() {
+                    if g.len() >= 20 {
+                        g.remove(0);
+                    }
+                    g.push(line);
+                }
+            }
+        });
+    }
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(20) {
         if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!("brain exited early ({st})"));
+            std::thread::sleep(Duration::from_millis(40));
+            let err_tail = err_lines
+                .lock()
+                .ok()
+                .and_then(|g| g.last().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty());
+            return Err(match err_tail {
+                Some(line) => format!("brain exited early ({st}): {line}"),
+                None => format!("brain exited early ({st})"),
+            });
         }
         if crate::brain::listening(addr) {
             push_ui(inbox, hwnd_raw, BridgeToUi::BrainNote("Started local brain.".into()));
-            return Ok(Some(ManagedBrain { child }));
+            return Ok(Some(ManagedBrain { child, url }));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -879,7 +931,7 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                     active = None;
                     push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "off".into(), detail: String::new() });
                 }
-                UiToBridge::Connect(cfg) => {
+                UiToBridge::Connect(mut cfg) => {
                     active = None;
                     push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "connecting".into(), detail: String::new() });
                     let fp = brain_fingerprint(&cfg, &KeyStore::default_store());
@@ -887,7 +939,7 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                         let exited = mb.child.try_wait().ok().flatten().is_some();
                         if exited || last_brain_fp.as_ref() != Some(&fp) {
                             managed_brain = None;
-                            std::thread::sleep(Duration::from_millis(180));
+                            std::thread::sleep(Duration::from_millis(120));
                         }
                     }
                     if managed_brain.is_none() {
@@ -903,6 +955,9 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                                 continue;
                             }
                         }
+                    }
+                    if let Some(ref mb) = managed_brain {
+                        cfg.brain_url = mb.url.clone();
                     }
                     match ActiveSession::connect(cfg) {
                         Ok(s) => active = Some(s),
