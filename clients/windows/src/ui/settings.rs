@@ -5,6 +5,9 @@
 //! encryption, custom OpenAI-compatible provider/base URL/model & custom key UI.
 
 use std::cell::RefCell;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -18,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HMENU, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
     SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_APP, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
@@ -27,8 +30,8 @@ use super::app_notes::AppNotesStore;
 use super::app_picker::list_shareable_apps;
 use super::chatgpt_plan::probe_agent_clis;
 use super::components::{
-    HitList, paint_canopy_switch, paint_pill_chip, paint_play_icon, paint_primary_button,
-    paint_secondary_button, paint_segmented_track,
+    HitList, paint_canopy_switch, paint_close_icon, paint_pill_chip, paint_play_icon,
+    paint_primary_button, paint_secondary_button, paint_segmented_track,
 };
 use super::d2d::{
     AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, rgba_to_colorref,
@@ -62,8 +65,119 @@ const TTS_URL_INPUT_ID: usize = 6010;
 
 const WM_TTS_ASYNC_DONE: u32 = WM_APP + 241;
 const WM_VOICE_STATUS_DONE: u32 = WM_APP + 242;
+const WM_MODELS_DONE: u32 = WM_APP + 243;
 static PENDING_TTS_NOTE: Mutex<Option<String>> = Mutex::new(None);
 static PENDING_VOICE_STATUS: Mutex<Option<(TtsStatus, SpeechModelStatus)>> = Mutex::new(None);
+static PENDING_MODELS: Mutex<Option<(bool, DiscoveredCatalog)>> = Mutex::new(None);
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct DiscoveredModel {
+    spec: String,
+    id: String,
+    label: String,
+    role: String,
+    work: String,
+    free: bool,
+    price_tag: String,
+    #[serde(default)]
+    context: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+struct DiscoveredCatalog {
+    ok: bool,
+    vendor: String,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    has_free_filter: bool,
+    #[serde(default)]
+    total_count: usize,
+    #[serde(default)]
+    models: Vec<DiscoveredModel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelRoleFilter {
+    All,
+    Brain,
+    Stt,
+    Live,
+}
+
+fn fetch_models_async(hwnd: HWND, vendor: String, base_url: String, free_only: bool, auto_open: bool) {
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let Some(py) = find_python_for_brain() else {
+            let cat = DiscoveredCatalog {
+                ok: false,
+                vendor: vendor.clone(),
+                error: "Python .venv not found.".into(),
+                note: "Run Freefall brain setup first to discover live models.".into(),
+                ..Default::default()
+            };
+            if let Ok(mut g) = PENDING_MODELS.lock() {
+                *g = Some((auto_open, cat));
+            }
+            if hwnd_raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_MODELS_DONE, WPARAM(0), LPARAM(0));
+                }
+            }
+            return;
+        };
+        let mut cmd = Command::new(&py);
+        cmd.args(["-B", "-m", "freefall.model_discovery", "--vendor", &vendor, "--json"])
+            .env("PYTHONUTF8", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if !base_url.trim().is_empty() {
+            cmd.args(["--base-url", base_url.trim()]);
+        }
+        if !free_only {
+            cmd.arg("--all");
+        }
+        for (k, v) in KeyStore::default_store().env_vars() {
+            cmd.env(k, v);
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let cat = match cmd.output() {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                serde_json::from_str::<DiscoveredCatalog>(text.trim()).unwrap_or_else(|e| DiscoveredCatalog {
+                    ok: false,
+                    vendor: vendor.clone(),
+                    error: format!("Invalid discovery output: {e}"),
+                    note: "Could not parse live model list.".into(),
+                    ..Default::default()
+                })
+            }
+            Err(e) => DiscoveredCatalog {
+                ok: false,
+                vendor: vendor.clone(),
+                error: format!("Model fetch failed: {e}"),
+                note: format!("Could not query {vendor} models."),
+                ..Default::default()
+            },
+        };
+        if let Ok(mut g) = PENDING_MODELS.lock() {
+            *g = Some((auto_open, cat));
+        }
+        if hwnd_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_MODELS_DONE, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
 
 fn post_tts_note(hwnd_raw: isize, msg: String) {
     if let Ok(mut g) = PENDING_TTS_NOTE.lock() {
@@ -121,6 +235,13 @@ enum SetHit {
     SaveKey,
     RemoveKey,
     SelectPreset(String),
+    ToggleModelDropdown,
+    CloseModelDropdown,
+    DropdownBg,
+    RefreshModels,
+    ToggleFreeOnly,
+    SetModelRoleFilter(ModelRoleFilter),
+    PickDiscoveredModel(String, String, String),
     ApplyModelSpec,
     SaveBaseUrl,
     ResetBaseUrl,
@@ -192,6 +313,12 @@ struct SettingsUi {
     update_status: UpdateStatus,
     cli_summary: Vec<String>,
     notes_store: AppNotesStore,
+    catalog: Option<DiscoveredCatalog>,
+    dropdown_open: bool,
+    model_loading: bool,
+    model_free_only: bool,
+    model_role_filter: ModelRoleFilter,
+    dropdown_scroll: usize,
     hovered: Option<SetHit>,
     hits: HitList<SetHit>,
     cb: Option<SettingsCallbacks>,
@@ -217,13 +344,17 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
             populate_brain_fields(st);
             populate_voice_fields(st);
             let want_voice = st.tab == SettingsTab::VoiceShortcuts;
+            let want_models = st.tab == SettingsTab::BrainKeys;
+            let m_vendor = url_vendor_for_ui(&st.settings.provider, &st.selected_vendor);
+            let m_url = read_edit_string(st.url_edit);
+            let m_free = st.model_free_only;
             let dark = resolve_dark(st.settings.theme_mode());
-            Some((st.hwnd, dark, want_voice))
+            Some((st.hwnd, dark, want_voice, want_models, m_vendor, m_url, m_free))
         } else {
             None
         }
     });
-    if let Some((hwnd, dark, want_voice)) = existing {
+    if let Some((hwnd, dark, want_voice, want_models, m_vendor, m_url, m_free)) = existing {
         SET.with(|c| {
             if let Some(ref st) = *c.borrow() {
                 sync_child_controls(st);
@@ -237,6 +368,9 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
         }
         if want_voice {
             refresh_voice_statuses_async(hwnd);
+        }
+        if want_models {
+            fetch_models_async(hwnd, m_vendor, m_url, m_free, false);
         }
         return;
     }
@@ -358,6 +492,12 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
                     update_status: UpdateStatus::default(),
                     cli_summary: Vec::new(),
                     notes_store: AppNotesStore::load(),
+                    catalog: None,
+                    dropdown_open: false,
+                    model_loading: false,
+                    model_free_only: true,
+                    model_role_filter: ModelRoleFilter::All,
+                    dropdown_scroll: 0,
                     hovered: None,
                     hits: HitList::default(),
                     cb: cb_opt.take(),
@@ -365,12 +505,18 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
                 populate_brain_fields(&ui);
                 populate_voice_fields(&ui);
                 let want_voice_refresh = ui.tab == SettingsTab::VoiceShortcuts;
+                let want_models_refresh = ui.tab == SettingsTab::BrainKeys;
+                let m_vendor = url_vendor_for_ui(&ui.settings.provider, &ui.selected_vendor);
+                let m_url = read_edit_string(ui.url_edit);
                 sync_child_controls(&ui);
                 *c.borrow_mut() = Some(ui);
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
                 if want_voice_refresh {
                     refresh_voice_statuses_async(hwnd);
+                }
+                if want_models_refresh {
+                    fetch_models_async(hwnd, m_vendor, m_url, true, false);
                 }
             }
         }
@@ -478,7 +624,8 @@ fn sync_child_controls(st: &SettingsUi) {
     let is_brain = st.tab == SettingsTab::BrainKeys;
     let is_voice = st.tab == SettingsTab::VoiceShortcuts;
     let is_notes = st.tab == SettingsTab::NotesUpdates;
-    let show_custom_env = is_brain && st.selected_vendor == CUSTOM_VENDOR_ID;
+    let hide_for_dd = is_brain && st.dropdown_open;
+    let show_custom_env = is_brain && !hide_for_dd && st.selected_vendor == CUSTOM_VENDOR_ID;
     let show_tts_url = is_voice && matches!(st.settings.tts_engine.as_str(), "local-server" | "viraj-server");
 
     unsafe {
@@ -487,13 +634,13 @@ fn sync_child_controls(st: &SettingsUi) {
             let _ = ShowWindow(eh, if vis { SW_SHOW } else { SW_HIDE });
         };
         // Card 1 in BrainKeys (y=58..284)
-        move_edit(st.model_edit, x + 100, 177, rw - 204, 18, is_brain);
-        move_edit(st.url_edit, x + 100, 213, rw - 268, 18, is_brain);
-        move_edit(st.brain_edit, x + 100, 249, rw - 204, 18, is_brain);
+        move_edit(st.model_edit, x + 100, 177, rw - 294, 18, is_brain);
+        move_edit(st.url_edit, x + 100, 213, rw - 268, 18, is_brain && !hide_for_dd);
+        move_edit(st.brain_edit, x + 100, 249, rw - 204, 18, is_brain && !hide_for_dd);
 
         // Card 2 in BrainKeys (y=300..532)
         move_edit(st.custom_env_edit, x + 140, 417, 188, 18, show_custom_env);
-        move_edit(st.key_edit, x + 24, 453, rw - 270, 18, is_brain);
+        move_edit(st.key_edit, x + 24, 453, rw - 270, 18, is_brain && !hide_for_dd);
 
         // VoiceShortcuts edits
         move_edit(st.stt_edit, x + 92, 179, rw - 196, 18, is_voice);
@@ -643,12 +790,26 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 }
 
                 // Inputs aligned at y = 172, 208, 244
+                let uv = url_vendor_for_ui(&st.settings.provider, &st.selected_vendor);
                 canvas.draw_text("Model spec", x + 16.0, 172.0, 74.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-                paint_edit_frame(canvas, x + 92.0, 172.0, rw - 188.0, 28.0, dark);
+                paint_edit_frame(canvas, x + 92.0, 172.0, rw - 278.0, 28.0, dark);
+                let dd_lbl = if st.model_loading {
+                    "Loading…".to_string()
+                } else if let Some(ref cat) = st.catalog
+                    && cat.ok
+                    && cat.vendor == uv
+                    && !cat.models.is_empty()
+                {
+                    format!("Free ({}) ▾", cat.models.len())
+                } else {
+                    "Models ▾".to_string()
+                };
+                let dd_selected = st.dropdown_open;
+                let dd_hov = st.hovered == Some(SetHit::ToggleModelDropdown);
+                paint_pill_chip(canvas, x + rw - 178.0, 172.0, 84.0, 28.0, &dd_lbl, dd_selected, dd_hov, None, dark);
+                st.hits.push(x + rw - 178.0, 172.0, 84.0, 28.0, SetHit::ToggleModelDropdown);
                 paint_primary_button(canvas, x + rw - 88.0, 172.0, 72.0, 28.0, "Apply", st.hovered == Some(SetHit::ApplyModelSpec), dark);
                 st.hits.push(x + rw - 88.0, 172.0, 72.0, 28.0, SetHit::ApplyModelSpec);
-
-                let uv = url_vendor_for_ui(&st.settings.provider, &st.selected_vendor);
                 canvas.draw_text("Base URL", x + 16.0, 208.0, 74.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
                 paint_edit_frame(canvas, x + 92.0, 208.0, rw - 252.0, 28.0, dark);
                 paint_secondary_button(canvas, x + rw - 152.0, 208.0, 70.0, 28.0, "Save URL", st.hovered == Some(SetHit::SaveBaseUrl), dark);
@@ -761,6 +922,10 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 st.hits.push(x + 216.0, 548.0, 180.0, 30.0, SetHit::UseChatGptPlan);
                 for (i, line) in st.cli_summary.iter().take(3).enumerate() {
                     canvas.draw_text(line, x, 588.0 + i as f32 * 20.0, rw, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                }
+
+                if st.dropdown_open {
+                    paint_model_dropdown(canvas, st, x + 16.0, 204.0, rw - 32.0, (h - 220.0).min(388.0), &uv, w, h, dark);
                 }
             }
             SettingsTab::Privacy => {
@@ -1119,6 +1284,186 @@ fn row_button(
     hits.push(x, y, w, 42.0, act);
 }
 
+fn filtered_dropdown_models(st: &SettingsUi) -> Vec<DiscoveredModel> {
+    let Some(ref cat) = st.catalog else {
+        return Vec::new();
+    };
+    cat.models
+        .iter()
+        .filter(|m| match st.model_role_filter {
+            ModelRoleFilter::All => true,
+            ModelRoleFilter::Brain => m.role == "brain",
+            ModelRoleFilter::Stt => m.role == "stt",
+            ModelRoleFilter::Live => m.role == "live",
+        })
+        .cloned()
+        .collect()
+}
+
+fn format_ctx(ctx: u64) -> String {
+    if ctx >= 1_000_000 {
+        format!("{}M", ctx / 1_000_000)
+    } else if ctx >= 1_000 {
+        format!("{}k", ctx / 1_000)
+    } else {
+        String::new()
+    }
+}
+
+fn paint_model_dropdown(
+    canvas: &Canvas,
+    st: &mut SettingsUi,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    vendor: &str,
+    win_w: f32,
+    win_h: f32,
+    dark: bool,
+) {
+    // Backdrop hit region so clicks outside dropdown close it cleanly
+    st.hits.push(0.0, 0.0, win_w, win_h, SetHit::CloseModelDropdown);
+    canvas.fill_round_rect(x + 2.0, y + 6.0, w, h, radius::CARD + 2.0, Rgba::BLACK.with_alpha(if dark { 0.45 } else { 0.16 }));
+    canvas.fill_round_rect(x, y, w, h, radius::CARD + 2.0, palette::SURFACE.resolve(dark));
+    canvas.stroke_round_rect(x, y, w, h, radius::CARD + 2.0, palette::HAIRLINE_STRONG.resolve(dark), 1.0);
+    st.hits.push(x, y, w, h, SetHit::DropdownBg);
+
+    let filtered = filtered_dropdown_models(st);
+    let title = if st.model_loading {
+        format!("Fetching live models from {vendor}…")
+    } else if let Some(ref cat) = st.catalog {
+        if cat.ok {
+            format!("{vendor} · {} shown", filtered.len())
+        } else {
+            format!("{vendor} · Could not load")
+        }
+    } else {
+        format!("{vendor} · Live Models")
+    };
+    canvas.draw_text(&title, x + 16.0, y + 10.0, w - 220.0, 24.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+
+    // Free only toggle + Refresh + Close (x)
+    let close_x = x + w - 34.0;
+    let refresh_x = close_x - 68.0;
+    let free_x = refresh_x - 94.0;
+    paint_pill_chip(
+        canvas,
+        free_x,
+        y + 10.0,
+        88.0,
+        24.0,
+        if st.model_free_only { "Free only" } else { "All prices" },
+        st.model_free_only,
+        st.hovered == Some(SetHit::ToggleFreeOnly),
+        st.model_free_only.then(|| palette::LANDED.resolve(dark)),
+        dark,
+    );
+    st.hits.push(free_x, y + 10.0, 88.0, 24.0, SetHit::ToggleFreeOnly);
+
+    paint_secondary_button(canvas, refresh_x, y + 10.0, 62.0, 24.0, "Refresh", st.hovered == Some(SetHit::RefreshModels), dark);
+    st.hits.push(refresh_x, y + 10.0, 62.0, 24.0, SetHit::RefreshModels);
+
+    if st.hovered == Some(SetHit::CloseModelDropdown) {
+        canvas.fill_circle(close_x + 12.0, y + 22.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
+    }
+    paint_close_icon(canvas, close_x + 12.0, y + 22.0, 4.2, palette::INK2.resolve(dark));
+    st.hits.push(close_x, y + 10.0, 24.0, 24.0, SetHit::CloseModelDropdown);
+
+    // Role filter segmented track ("All" | "Screen (Brain)" | "Voice (STT)" | "Live")
+    let roles = [
+        (ModelRoleFilter::All, "All Work"),
+        (ModelRoleFilter::Brain, "Screen (Brain)"),
+        (ModelRoleFilter::Stt, "Voice (STT)"),
+        (ModelRoleFilter::Live, "Live Voice"),
+    ];
+    let r_idx = roles.iter().position(|(r, _)| *r == st.model_role_filter);
+    paint_segmented_track(
+        canvas,
+        x + 16.0,
+        y + 42.0,
+        w - 32.0,
+        28.0,
+        &["All Work", "Screen (Brain)", "Voice (STT)", "Live Voice"],
+        r_idx,
+        dark,
+        &mut st.hits,
+        |idx| SetHit::SetModelRoleFilter(roles[idx].0),
+    );
+
+    let list_y = y + 78.0;
+    let list_h = h - 98.0;
+    let row_h = 38.0;
+    let vis_rows = (list_h / row_h).floor().max(1.0) as usize;
+    let max_scroll = filtered.len().saturating_sub(vis_rows);
+    if st.dropdown_scroll > max_scroll {
+        st.dropdown_scroll = max_scroll;
+    }
+
+    if st.model_loading {
+        canvas.draw_text("Querying /models with your saved key…", x + 16.0, list_y + 12.0, w - 32.0, 24.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+    } else if filtered.is_empty() {
+        let empty_msg = st
+            .catalog
+            .as_ref()
+            .filter(|c| !c.ok)
+            .map(|c| c.note.as_str())
+            .unwrap_or("No matching models found for this filter.");
+        canvas.draw_text(empty_msg, x + 16.0, list_y + 12.0, w - 32.0, 44.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
+    } else {
+        for (i, m) in filtered.iter().skip(st.dropdown_scroll).take(vis_rows).enumerate() {
+            let ry = list_y + i as f32 * row_h;
+            let hit = SetHit::PickDiscoveredModel(m.spec.clone(), m.role.clone(), m.work.clone());
+            let is_cur = st.settings.provider == m.spec || st.settings.stt == m.spec || st.settings.live_provider == m.spec;
+            let is_hov = st.hovered.as_ref() == Some(&hit);
+            if is_cur {
+                canvas.fill_round_rect(x + 12.0, ry + 2.0, w - 24.0, row_h - 4.0, 7.0, palette::CANOPY_SOFT.resolve(dark));
+            } else if is_hov {
+                canvas.fill_round_rect(x + 12.0, ry + 2.0, w - 24.0, row_h - 4.0, 7.0, palette::SURFACE_SUNKEN.resolve(dark));
+            }
+
+            let ctx_s = format_ctx(m.context);
+            let sub = if ctx_s.is_empty() {
+                m.id.clone()
+            } else {
+                format!("{} · {ctx_s}", m.id)
+            };
+            canvas.draw_text(&m.label, x + 22.0, ry + 4.0, w - 224.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(&sub, x + 22.0, ry + 20.0, w - 224.0, 14.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+
+            // Work pill (Screen / Voice STT / Live / Text)
+            let (w_bg, w_fg) = match m.role.as_str() {
+                "brain" => (palette::CANOPY_SOFT.resolve(dark), palette::CANOPY.resolve(dark)),
+                "stt" => (palette::SKY.resolve(dark).with_alpha(0.14), palette::SKY.resolve(dark)),
+                "live" => (palette::HOLD.resolve(dark).with_alpha(0.16), palette::HOLD.resolve(dark)),
+                _ => (palette::SURFACE_SUNKEN.resolve(dark), palette::INK2.resolve(dark)),
+            };
+            let work_x = x + w - 196.0;
+            canvas.fill_round_rect(work_x, ry + 8.0, 102.0, 22.0, 6.0, w_bg);
+            canvas.draw_text(&m.work, work_x + 4.0, ry + 8.0, 94.0, 22.0, TypeStyle::Caption, w_fg, AlignH::Center, AlignV::Center, false);
+
+            // Free / Paid pill
+            let (p_bg, p_fg) = if m.free {
+                (palette::LANDED.resolve(dark).with_alpha(0.14), palette::LANDED.resolve(dark))
+            } else {
+                (palette::SURFACE_SUNKEN.resolve(dark), palette::INK3.resolve(dark))
+            };
+            let price_x = x + w - 88.0;
+            canvas.fill_round_rect(price_x, ry + 8.0, 72.0, 22.0, 6.0, p_bg);
+            canvas.draw_text(&m.price_tag, price_x + 4.0, ry + 8.0, 64.0, 22.0, TypeStyle::Caption, p_fg, AlignH::Center, AlignV::Center, false);
+
+            st.hits.push(x + 12.0, ry + 2.0, w - 24.0, row_h - 4.0, hit);
+        }
+    }
+
+    if let Some(ref cat) = st.catalog
+        && cat.ok
+        && !cat.note.is_empty()
+    {
+        canvas.draw_text(&cat.note, x + 16.0, y + h - 18.0, w - 32.0, 14.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+    }
+}
+
 fn target_vendor_for_key_ops(st: &SettingsUi) -> Result<String, String> {
     if st.selected_vendor != CUSTOM_VENDOR_ID {
         return Ok(st.selected_vendor.clone());
@@ -1176,20 +1521,47 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let changed = SET.with(|c| {
+                let mut b = c.borrow_mut();
+                if let Some(ref mut s) = *b
+                    && s.tab == SettingsTab::BrainKeys
+                    && s.dropdown_open
+                {
+                    let len = filtered_dropdown_models(s).len();
+                    if delta < 0 {
+                        s.dropdown_scroll = (s.dropdown_scroll + 1).min(len.saturating_sub(1));
+                    } else {
+                        s.dropdown_scroll = s.dropdown_scroll.saturating_sub(1);
+                    }
+                    return true;
+                }
+                false
+            });
+            if changed {
+                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            }
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             let vk = wparam.0 as u32;
-            let (handled, notify_cb) = SET.with(|c| {
+            let (handled, resync_dd, notify_cb) = SET.with(|c| {
                 let mut b = c.borrow_mut();
                 let Some(ref mut s) = *b else {
-                    return (false, None);
+                    return (false, false, None);
                 };
+                if vk == 0x1B && s.dropdown_open {
+                    s.dropdown_open = false;
+                    return (true, true, None);
+                }
                 if !s.recorder.recording_open && !s.recorder.recording_talk {
-                    return (false, None);
+                    return (false, false, None);
                 }
                 if vk == 0x1B {
                     s.recorder.recording_open = false;
                     s.recorder.recording_talk = false;
-                    return (true, None);
+                    return (true, false, None);
                 }
                 let ctrl = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) & (1 << 15) as i16) != 0 };
                 let shift = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) & (1 << 15) as i16) != 0 };
@@ -1204,10 +1576,17 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     s.recorder.recording_talk = false;
                     let snap = s.settings.clone();
                     let cb = s.cb.take();
-                    return (true, cb.map(|c| (c, snap)));
+                    return (true, false, cb.map(|c| (c, snap)));
                 }
-                (false, None)
+                (false, false, None)
             });
+            if resync_dd {
+                SET.with(|c| {
+                    if let Some(ref st) = *c.borrow() {
+                        sync_child_controls(st);
+                    }
+                });
+            }
             if let Some((mut cbs, snap)) = notify_cb {
                 (cbs.on_changed)(snap);
                 SET.with(|c| {
@@ -1237,8 +1616,15 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     match h.clone() {
                         SetHit::Tab(t) => {
                             s.tab = t;
+                            s.dropdown_open = false;
                             if t == SettingsTab::VoiceShortcuts {
                                 refresh_voice_statuses_async(s.hwnd);
+                            } else if t == SettingsTab::BrainKeys {
+                                let uv = url_vendor_for_ui(&s.settings.provider, &s.selected_vendor);
+                                if s.catalog.as_ref().is_none_or(|c| c.vendor != uv) {
+                                    s.model_loading = true;
+                                    fetch_models_async(s.hwnd, uv, read_edit_string(s.url_edit), s.model_free_only, false);
+                                }
                             }
                             resync = true;
                             notify = false;
@@ -1296,6 +1682,71 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                                 s.brain_note = format!("Selected {spec}");
                             }
                             populate_brain_fields(s);
+                            let uv = url_vendor_for_ui(&s.settings.provider, &s.selected_vendor);
+                            if s.catalog.as_ref().is_none_or(|c| c.vendor != uv) {
+                                s.model_loading = true;
+                                s.dropdown_scroll = 0;
+                                fetch_models_async(s.hwnd, uv, read_edit_string(s.url_edit), s.model_free_only, false);
+                            }
+                            resync = true;
+                        }
+                        SetHit::ToggleModelDropdown => {
+                            if s.dropdown_open {
+                                s.dropdown_open = false;
+                            } else {
+                                let uv = url_vendor_for_ui(&s.settings.provider, &s.selected_vendor);
+                                s.dropdown_open = true;
+                                s.dropdown_scroll = 0;
+                                if s.catalog.as_ref().is_none_or(|c| !c.ok || c.vendor != uv) {
+                                    s.model_loading = true;
+                                    fetch_models_async(s.hwnd, uv, read_edit_string(s.url_edit), s.model_free_only, true);
+                                }
+                            }
+                            resync = true;
+                            notify = false;
+                        }
+                        SetHit::CloseModelDropdown => {
+                            s.dropdown_open = false;
+                            resync = true;
+                            notify = false;
+                        }
+                        SetHit::DropdownBg => {
+                            notify = false;
+                        }
+                        SetHit::RefreshModels => {
+                            let uv = url_vendor_for_ui(&s.settings.provider, &s.selected_vendor);
+                            s.model_loading = true;
+                            s.dropdown_scroll = 0;
+                            fetch_models_async(s.hwnd, uv, read_edit_string(s.url_edit), s.model_free_only, true);
+                            notify = false;
+                        }
+                        SetHit::ToggleFreeOnly => {
+                            s.model_free_only = !s.model_free_only;
+                            s.model_loading = true;
+                            s.dropdown_scroll = 0;
+                            let uv = url_vendor_for_ui(&s.settings.provider, &s.selected_vendor);
+                            fetch_models_async(s.hwnd, uv, read_edit_string(s.url_edit), s.model_free_only, true);
+                            notify = false;
+                        }
+                        SetHit::SetModelRoleFilter(f) => {
+                            s.model_role_filter = f;
+                            s.dropdown_scroll = 0;
+                            notify = false;
+                        }
+                        SetHit::PickDiscoveredModel(spec, role, work) => {
+                            if role == "stt" {
+                                s.settings.stt = spec.clone();
+                                populate_voice_fields(s);
+                                s.brain_note = format!("Voice STT set to {spec} ({work})");
+                            } else if role == "live" {
+                                s.settings.live_provider = spec.clone();
+                                s.brain_note = format!("Live Voice set to {spec} ({work})");
+                            } else {
+                                s.settings.provider = spec.clone();
+                                populate_brain_fields(s);
+                                s.brain_note = format!("Selected {spec} ({work})");
+                            }
+                            s.dropdown_open = false;
                             resync = true;
                         }
                         SetHit::ApplyModelSpec => {
@@ -1372,8 +1823,25 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                                     let ks = KeyStore::default_store();
                                     match ks.set(&target, &raw) {
                                         Ok(()) => {
-                                            s.key_note = format!("Saved {target} key (DPAPI encrypted; restarting brain).");
                                             set_edit_string(s.key_edit, "");
+                                            let fetch_vendor = if target.starts_with(CUSTOM_ENV_PREFIX) {
+                                                url_vendor_for_ui(&s.settings.provider, &s.selected_vendor)
+                                            } else {
+                                                target.clone()
+                                            };
+                                            s.key_note = format!("Saved {target} key — loading free models for {fetch_vendor}…");
+                                            s.model_loading = true;
+                                            s.model_free_only = true;
+                                            s.model_role_filter = ModelRoleFilter::All;
+                                            s.dropdown_scroll = 0;
+                                            let b_url = s
+                                                .settings
+                                                .base_urls
+                                                .get(&fetch_vendor)
+                                                .filter(|u| !u.is_empty())
+                                                .cloned()
+                                                .unwrap_or_else(|| default_base_url(&fetch_vendor).to_string());
+                                            fetch_models_async(s.hwnd, fetch_vendor, b_url, true, true);
                                         }
                                         Err(e) => {
                                             s.key_note = e;
@@ -1656,6 +2124,36 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     st.speech_status = ss;
                 }
             });
+            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            LRESULT(0)
+        }
+        WM_MODELS_DONE => {
+            let need_resync = SET.with(|c| {
+                if let Some(ref mut st) = *c.borrow_mut()
+                    && let Ok(mut g) = PENDING_MODELS.lock()
+                    && let Some((auto_open, cat)) = g.take()
+                {
+                    st.model_loading = false;
+                    st.dropdown_scroll = 0;
+                    if !cat.note.is_empty() {
+                        st.brain_note = cat.note.clone();
+                    }
+                    let should_open = auto_open && cat.ok && !cat.models.is_empty();
+                    st.catalog = Some(cat);
+                    if should_open {
+                        st.dropdown_open = true;
+                        return true;
+                    }
+                }
+                false
+            });
+            if need_resync {
+                SET.with(|c| {
+                    if let Some(ref st) = *c.borrow() {
+                        sync_child_controls(st);
+                    }
+                });
+            }
             unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
             LRESULT(0)
         }
