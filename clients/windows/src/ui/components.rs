@@ -114,13 +114,13 @@ pub fn paint_mode_segments<A: Clone>(
         let sy = y + 2.0;
         let sh = 24.0;
         let selected = *m == current;
-        let disabled = *m == Mode::Drive && !drive_allowed;
+        let needs_consent = *m == Mode::Drive && !drive_allowed;
         if selected {
             canvas.fill_round_rect(sx, sy + 1.0, seg_w, sh, radius::SEGMENT, Rgba::BLACK.with_alpha(0.08));
             canvas.fill_round_rect(sx, sy, seg_w, sh, radius::SEGMENT, palette::SURFACE.resolve(dark));
         }
-        let col = if disabled {
-            palette::INK3.resolve(dark)
+        let col = if needs_consent {
+            palette::INK2.resolve(dark)
         } else {
             palette::INK.resolve(dark)
         };
@@ -138,9 +138,7 @@ pub fn paint_mode_segments<A: Clone>(
             AlignV::Center,
             false,
         );
-        if !disabled {
-            hits.push(sx, sy, seg_w, sh, make_action(*m));
-        }
+        hits.push(sx, sy, seg_w, sh, make_action(*m));
     }
 }
 
