@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Tag for manual release (e.g. v0.2.0)"
+        description: "Tag for manual release (e.g. v3.0.0)"
         required: false
-        default: "v0.2.0"
+        default: "v3.0.0"
         type: string
       publish_release:
         description: "Publish a GitHub Release with attached EXE & ZIP"
@@ -165,7 +165,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
-          if [ -z "$TAG" ]; then TAG="v0.2.0"; fi
+          if [ -z "$TAG" ]; then TAG="v3.0.0"; fi
           export TAG EXE_SHA ZIP_SHA EXE_SIZE ZIP_SIZE
           EXE_SHA=$(awk '/Freefall-windows-x64\.exe$/ {print $1}' dist/SHA256SUMS.txt)
           ZIP_SHA=$(awk '/Freefall-windows-x64-portable\.zip$/ {print $1}' dist/SHA256SUMS.txt)
