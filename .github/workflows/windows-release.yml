@@ -64,6 +64,8 @@ jobs:
           python -m pytest -p no:cacheprovider `
             tests/test_key_vendor_aliases.py `
             tests/test_audio_cli.py `
+            tests/test_firstrun.py `
+            tests/test_model_discovery.py `
             tests/test_update.py `
             tests/test_windows_control.py `
             tests/test_windows_display.py `

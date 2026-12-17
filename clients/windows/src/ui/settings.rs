@@ -86,6 +86,7 @@ struct DiscoveredModel {
     context: u64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, Default)]
 struct DiscoveredCatalog {
     ok: bool,
@@ -1407,7 +1408,15 @@ fn paint_model_dropdown(
             .catalog
             .as_ref()
             .filter(|c| !c.ok)
-            .map(|c| c.note.as_str())
+            .map(|c| {
+                if !c.error.is_empty() {
+                    c.error.as_str()
+                } else if !c.note.is_empty() {
+                    c.note.as_str()
+                } else {
+                    "Failed to query /models endpoint."
+                }
+            })
             .unwrap_or("No matching models found for this filter.");
         canvas.draw_text(empty_msg, x + 16.0, list_y + 12.0, w - 32.0, 44.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
     } else {
@@ -1428,8 +1437,8 @@ fn paint_model_dropdown(
             } else {
                 format!("{} · {ctx_s}", m.id)
             };
-            canvas.draw_text(&m.label, x + 22.0, ry + 4.0, w - 224.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-            canvas.draw_text(&sub, x + 22.0, ry + 20.0, w - 224.0, 14.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(&m.label, x + 22.0, ry + 3.0, w - 224.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(&sub, x + 22.0, ry + 19.0, w - 224.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
 
             // Work pill (Screen / Voice STT / Live / Text)
             let (w_bg, w_fg) = match m.role.as_str() {
