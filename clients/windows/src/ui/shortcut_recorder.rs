@@ -51,11 +51,13 @@ impl ShortcutRecorder {
         recording: bool,
         dark: bool,
     ) -> [f32; 4] {
-        canvas.fill_round_rect(x, y, w, 36.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
-        canvas.draw_text(title, x + 12.0, y, 160.0, 36.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.fill_round_rect(x, y, w, 40.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
+        canvas.draw_text(title, x + 14.0, y, 200.0, 40.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
         let shown = if recording { "Press shortcut…" } else { value };
-        let kw = paint_keycap(canvas, x + w - 150.0, y + 8.0, shown, recording, dark);
-        let _ = kw;
-        [x + w - 160.0, y + 4.0, 150.0, 28.0]
+        let (tw, _) = canvas.ctx.measure_text(shown, TypeStyle::Mono.size(), TypeStyle::Mono.weight(), true, 240.0);
+        let pill_w = (tw + 12.0).max(22.0);
+        let kx = x + w - 14.0 - pill_w;
+        let _ = paint_keycap(canvas, kx, y + 10.0, shown, recording, dark);
+        [kx - 8.0, y + 4.0, pill_w + 16.0, 32.0]
     }
 }

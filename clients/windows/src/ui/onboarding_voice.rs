@@ -2,7 +2,9 @@
 //!
 //! 1:1 port of `app/Sources/FreefallApp/OnboardingVoiceStep.swift` with native STT/TTS controls.
 
-use super::components::{HitList, paint_canopy_switch, paint_keycap, paint_secondary_button};
+use super::components::{
+    HitList, paint_canopy_switch, paint_keycap, paint_play_icon, paint_secondary_button,
+};
 use super::d2d::{AlignH, AlignV, Canvas};
 use super::onboarding_style::paint_status_tag;
 use super::theme::{TypeStyle, palette, radius};
@@ -98,14 +100,15 @@ pub fn paint_voice_step<A: Clone>(
     let sw = paint_canopy_switch(canvas, x + w - 46.0, y2 + 12.0, v.voice_on, dark);
     hits.push(sw[0], sw[1], sw[2], sw[3], v.toggle_voice);
 
-    paint_secondary_button(canvas, x + 14.0, y2 + 44.0, 112.0, 22.0, "▶ Test Voice", v.test_hovered, dark);
-    hits.push(x + 14.0, y2 + 44.0, 112.0, 22.0, v.test_voice);
+    paint_secondary_button(canvas, x + 14.0, y2 + 44.0, 112.0, 24.0, "   Test Voice", v.test_hovered, dark);
+    paint_play_icon(canvas, x + 28.0, y2 + 56.0, 4.2, palette::INK.resolve(dark));
+    hits.push(x + 14.0, y2 + 44.0, 112.0, 24.0, v.test_voice);
     canvas.draw_text(
         "Hear a live neural voice sample right now",
-        x + 134.0,
+        x + 136.0,
         y2 + 44.0,
-        w - 148.0,
-        22.0,
+        w - 150.0,
+        24.0,
         TypeStyle::Caption,
         palette::INK3.resolve(dark),
         AlignH::Left,
@@ -114,11 +117,11 @@ pub fn paint_voice_step<A: Clone>(
     );
 
     // Card 3: Shortcuts
-    let y3 = y2 + 82.0;
-    canvas.fill_round_rect(x, y3, w, 78.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
+    let y3 = y2 + 84.0;
+    canvas.fill_round_rect(x, y3, w, 84.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
     canvas.draw_text("Shortcuts", x + 14.0, y3 + 8.0, 120.0, 18.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-    canvas.draw_text("Open Freefall", x + 14.0, y3 + 30.0, 110.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-    paint_keycap(canvas, x + 130.0, y3 + 30.0, v.open_hotkey, false, dark);
-    canvas.draw_text("Push to talk", x + 14.0, y3 + 52.0, 110.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-    paint_keycap(canvas, x + 130.0, y3 + 52.0, v.talk_hotkey, false, dark);
+    canvas.draw_text("Open Freefall", x + 14.0, y3 + 31.0, 110.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+    paint_keycap(canvas, x + 130.0, y3 + 31.0, v.open_hotkey, false, dark);
+    canvas.draw_text("Push to talk", x + 14.0, y3 + 57.0, 110.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+    paint_keycap(canvas, x + 130.0, y3 + 57.0, v.talk_hotkey, false, dark);
 }

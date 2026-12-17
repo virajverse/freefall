@@ -31,8 +31,9 @@ use windows::core::w;
 
 use super::app_picker::list_shareable_apps;
 use super::components::{
-    HitList, paint_canopy_switch, paint_drop_mark, paint_keycap, paint_mode_segments,
-    paint_primary_button, paint_secondary_button, paint_step_glyph,
+    HitList, paint_canopy_switch, paint_close_icon, paint_drop_mark, paint_gear_icon, paint_keycap,
+    paint_mic_icon, paint_mode_segments, paint_primary_button, paint_secondary_button,
+    paint_step_glyph,
 };
 use super::d2d::{
     AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, rgba_to_colorref,
@@ -42,7 +43,7 @@ use super::state::{AppState, CaptureScopeMode, StepStatus};
 use super::theme::{Rgba, TypeStyle, palette, radius, resolve_dark};
 use super::view_state::{ConnectionStatus, format_duration, format_elapsed, mode_note, status_badge};
 
-pub const POPOVER_WIDTH: i32 = 360;
+pub const POPOVER_WIDTH: i32 = 396;
 const EDIT_ID: usize = 5001;
 const EN_CHANGE: u32 = 0x0300;
 
@@ -188,10 +189,10 @@ pub fn create_popover(on_event: impl FnMut(PopoverHostEvent) + 'static) -> Resul
             w!("EDIT"),
             w!(""),
             WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            52,
-            56,
-            POPOVER_WIDTH - 76,
-            24,
+            62,
+            87,
+            POPOVER_WIDTH - 86,
+            22,
             Some(hwnd),
             Some(HMENU(EDIT_ID as isize as *mut _)),
             None,
@@ -271,7 +272,7 @@ pub fn update_popover(snap: PopoverSnapshot) {
             let new_x = rc.left.clamp(wa.left + 8, (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8));
             let _ = SetWindowPos(hwnd, None, new_x, new_y, POPOVER_WIDTH, target_h, SWP_NOACTIVATE);
         }
-        let _ = SetWindowPos(edit_hwnd, None, 52, edit_y, POPOVER_WIDTH - 76, 22, SWP_NOACTIVATE);
+        let _ = SetWindowPos(edit_hwnd, None, 62, edit_y, POPOVER_WIDTH - 86, 22, SWP_NOACTIVATE);
         style_window_frame(hwnd, dark);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
@@ -381,37 +382,37 @@ fn answer_body_height(answer: &str) -> i32 {
 }
 
 fn compute_edit_y(s: &PopoverSnapshot) -> i32 {
-    let mut y = 46;
+    let mut y = 48;
     if s.brain_note.is_some() && !matches!(s.status, Some(ConnectionStatus::Connected)) {
-        y += 42;
+        y += 44;
     }
     if matches!(s.status, Some(ConnectionStatus::Connected)) {
-        y += 24;
+        y += 28;
     }
-    y + 9
+    y + 11
 }
 
 fn compute_height(s: &PopoverSnapshot) -> i32 {
     let wa = work_area();
-    let max_h = (wa.bottom - wa.top - 24).clamp(360, 680);
-    // Exact base chrome: Header(12+34) + Ask(46) + Hotkey(28) + Live(38) + Mode(58) + RecentHdr(30) + Footer(34) + pad(12) = 292
-    let mut h = 292;
+    let max_h = (wa.bottom - wa.top - 24).clamp(380, 740);
+    // Base chrome: Header(14+34) + Ask(54) + Hint(28) + Div(12) + Live(46) + Mode(38+30) + RecentDiv+Hdr(13+24) + Pad(12) + Footer(42) = 347
+    let mut h = 347;
     if s.brain_note.is_some() && !matches!(s.status, Some(ConnectionStatus::Connected)) {
-        h += 42;
+        h += 44;
     }
     if matches!(s.status, Some(ConnectionStatus::Connected)) {
-        h += 24;
+        h += 28;
     }
     if s.mode == Mode::Background || s.capture_mode == CaptureScopeMode::App {
-        h += 34;
+        h += 42;
     }
     if let Some(ref ans) = s.answer {
-        h += 80 + answer_body_height(ans);
+        h += 88 + answer_body_height(ans);
     }
     if s.active_title.is_some() {
-        h += 58 + (s.active_steps.len().min(4) as i32 * 24);
+        h += 68 + (s.active_steps.len().min(4) as i32 * 24);
     }
-    h += s.recent.len().max(1).min(4) as i32 * 26;
+    h += s.recent.len().max(1).min(4) as i32 * 28;
     h.min(max_h)
 }
 
@@ -429,32 +430,32 @@ fn paint_popover(canvas: &Canvas, w: f32, h: f32) {
         canvas.fill_rect(0.0, 0.0, w, h, palette::SURFACE.resolve(dark));
         canvas.stroke_round_rect(0.5, 0.5, w - 1.0, h - 1.0, radius::POPOVER, palette::HAIRLINE_STRONG.resolve(dark), 1.0);
 
-        let pad = 14.0;
-        let mut y = 12.0;
+        let pad = 16.0;
+        let mut y = 14.0;
 
         // Header
-        paint_drop_mark(canvas, pad, y + 3.0, 16.0, dark);
-        canvas.draw_text("Freefall", pad + 24.0, y, 80.0, 22.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+        paint_drop_mark(canvas, pad, y + 4.0, 16.0, dark);
+        canvas.draw_text("Freefall", pad + 24.0, y, 90.0, 24.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
 
-        let close_x = w - pad - 22.0;
-        let gear_x = close_x - 26.0;
+        let close_x = w - pad - 24.0;
+        let gear_x = close_x - 28.0;
         let sc = s.status_color.unwrap_or_else(|| palette::INK3.resolve(dark));
         let (sl_w, _) = canvas.ctx.measure_text(&s.status_label, TypeStyle::Caption.size(), TypeStyle::Caption.weight(), false, 140.0);
         let badge_x = gear_x - sl_w - 14.0;
-        canvas.fill_circle(badge_x, y + 11.0, 3.0, sc);
-        canvas.draw_text(&s.status_label, badge_x + 7.0, y, sl_w + 4.0, 22.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.fill_circle(badge_x, y + 12.0, 3.0, sc);
+        canvas.draw_text(&s.status_label, badge_x + 7.0, y, sl_w + 4.0, 24.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
 
         if hovered == Some(PopoverAction::OpenSettings) {
-            canvas.fill_circle(gear_x + 11.0, y + 11.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
+            canvas.fill_circle(gear_x + 12.0, y + 12.0, 12.0, palette::INK.resolve(dark).with_alpha(0.07));
         }
-        canvas.draw_text_custom("⚙", gear_x, y, 22.0, 22.0, 14.0, 400, false, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
-        ui.hits.push(gear_x, y, 22.0, 22.0, PopoverAction::OpenSettings);
+        paint_gear_icon(canvas, gear_x + 12.0, y + 12.0, 6.2, palette::INK2.resolve(dark));
+        ui.hits.push(gear_x, y, 24.0, 24.0, PopoverAction::OpenSettings);
 
         if hovered == Some(PopoverAction::HidePopover) {
-            canvas.fill_circle(close_x + 11.0, y + 11.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
+            canvas.fill_circle(close_x + 12.0, y + 12.0, 12.0, palette::INK.resolve(dark).with_alpha(0.07));
         }
-        canvas.draw_text_custom("×", close_x, y - 0.5, 22.0, 22.0, 16.0, 400, false, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
-        ui.hits.push(close_x, y, 22.0, 22.0, PopoverAction::HidePopover);
+        paint_close_icon(canvas, close_x + 12.0, y + 12.0, 4.2, palette::INK2.resolve(dark));
+        ui.hits.push(close_x, y, 24.0, 24.0, PopoverAction::HidePopover);
         y += 34.0;
 
         // Brain status / problem banner
@@ -468,158 +469,179 @@ fn paint_popover(canvas: &Canvas, w: f32, h: f32) {
                 canvas.draw_text("Use Demo", w - pad - 96.0, y + 18.0, 96.0, 16.0, TypeStyle::Caption, palette::SKY.resolve(dark), AlignH::Right, AlignV::Center, false);
                 ui.hits.push(w - pad - 96.0, y + 18.0, 96.0, 18.0, PopoverAction::UseDemoModel);
             }
-            y += 42.0;
+            y += 44.0;
         }
         if matches!(s.status, Some(ConnectionStatus::Connected)) {
             canvas.fill_circle(pad + 3.0, y + 9.0, 3.0, palette::CANOPY.resolve(dark));
             canvas.draw_text(&s.sending_text, pad + 12.0, y, w - pad * 2.0 - 12.0, 18.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-            y += 24.0;
+            y += 28.0;
         }
 
         // Ask field container
-        canvas.fill_round_rect(pad, y, w - pad * 2.0, 40.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
-        canvas.stroke_round_rect(pad, y, w - pad * 2.0, 40.0, radius::FIELD, palette::CANOPY.resolve(dark).with_alpha(0.55), 1.25);
-
-        // Mic button inside Ask field
-        let mx = pad + 6.0;
-        let my = y + 6.0;
-        if s.listening {
-            canvas.fill_circle(mx + 14.0, my + 14.0, 14.0, palette::CANOPY.resolve(dark));
-            canvas.draw_text_custom("🎙", mx, my, 28.0, 28.0, 12.0, 600, false, Rgba::WHITE, AlignH::Center, AlignV::Center, false);
+        let ask_stroke = if s.listening || hovered == Some(PopoverAction::ToggleMic) {
+            palette::CANOPY.resolve(dark).with_alpha(0.75)
         } else {
-            canvas.stroke_circle(mx + 14.0, my + 14.0, 13.5, palette::CANOPY.resolve(dark), 1.2);
-            canvas.draw_text_custom("🎙", mx, my, 28.0, 28.0, 12.0, 600, false, palette::CANOPY.resolve(dark), AlignH::Center, AlignV::Center, false);
+            palette::HAIRLINE_STRONG.resolve(dark)
+        };
+        canvas.fill_round_rect(pad, y, w - pad * 2.0, 44.0, radius::FIELD + 2.0, palette::SURFACE_SUNKEN.resolve(dark));
+        canvas.stroke_round_rect(pad, y, w - pad * 2.0, 44.0, radius::FIELD + 2.0, ask_stroke, if s.listening { 1.35 } else { 0.9 });
+
+        // Vector Mic button inside Ask field
+        let mx = pad + 7.0;
+        let my = y + 7.0;
+        if s.listening {
+            canvas.fill_circle(mx + 15.0, my + 15.0, 15.0, palette::CANOPY.resolve(dark));
+            paint_mic_icon(canvas, mx + 15.0, my + 15.0, 13.0, Rgba::WHITE);
+        } else {
+            let ring_col = if hovered == Some(PopoverAction::ToggleMic) {
+                palette::CANOPY.resolve(dark)
+            } else {
+                palette::CANOPY.resolve(dark).with_alpha(0.8)
+            };
+            canvas.fill_circle(mx + 15.0, my + 15.0, 15.0, palette::CANOPY_SOFT.resolve(dark));
+            canvas.stroke_circle(mx + 15.0, my + 15.0, 14.5, ring_col, 1.15);
+            paint_mic_icon(canvas, mx + 15.0, my + 15.0, 13.0, ring_col);
         }
-        ui.hits.push(mx, my, 28.0, 28.0, PopoverAction::ToggleMic);
-        y += 46.0;
+        ui.hits.push(mx, my, 30.0, 30.0, PopoverAction::ToggleMic);
+        y += 54.0;
 
         // Talk shortcut hint
         canvas.draw_text("Hold", pad, y, 28.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        let kw = paint_keycap(canvas, pad + 30.0, y, &s.talk_hotkey, s.listening, dark);
-        canvas.draw_text("to talk", pad + 36.0 + kw, y, 60.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        canvas.draw_text("Instant: “scroll down”", w - pad - 130.0, y, 130.0, 20.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
+        let kw = paint_keycap(canvas, pad + 31.0, y, &s.talk_hotkey, s.listening, dark);
+        canvas.draw_text("to talk", pad + 38.0 + kw, y, 64.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text("Instant: “scroll down”", w - pad - 140.0, y, 140.0, 20.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
         y += 28.0;
+
+        // Soft section divider
+        canvas.fill_rect(pad, y, w - pad * 2.0, 1.0, palette::HAIRLINE.resolve(dark));
+        y += 12.0;
 
         // Live toggle
         let dot_c = if s.live { palette::CANOPY.resolve(dark) } else { palette::INK3.resolve(dark) };
-        canvas.fill_circle(pad + 3.0, y + 12.0, 3.0, dot_c);
-        canvas.draw_text("Live", pad + 12.0, y, 60.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.fill_circle(pad + 3.0, y + 10.0, 3.0, dot_c);
+        canvas.draw_text("Live", pad + 12.0, y, 60.0, 18.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
         let live_sub = if s.live {
             s.live_detail.as_deref().unwrap_or("Listening and watching")
         } else {
             "Talk while it watches and acts"
         };
-        canvas.draw_text(live_sub, pad + 12.0, y + 16.0, w - pad * 2.0 - 56.0, 14.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        let sw_r = paint_canopy_switch(canvas, w - pad - 32.0, y + 6.0, s.live, dark);
+        canvas.draw_text(live_sub, pad + 12.0, y + 18.0, w - pad * 2.0 - 56.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        let sw_r = paint_canopy_switch(canvas, w - pad - 32.0, y + 8.0, s.live, dark);
         ui.hits.push(sw_r[0], sw_r[1], sw_r[2], sw_r[3], PopoverAction::ToggleLive);
-        y += 38.0;
+        y += 46.0;
 
         // Mode segments
         paint_mode_segments(canvas, pad, y, w - pad * 2.0, s.mode, s.drive_consent, dark, &mut ui.hits, PopoverAction::SetMode);
-        y += 32.0;
-        canvas.draw_text(mode_note(s.mode), pad, y, w - pad * 2.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        y += 26.0;
+        y += 38.0;
+        canvas.draw_text(mode_note(s.mode), pad, y, w - pad * 2.0, 18.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        y += 30.0;
 
         // Private app selector (when Background or App scope)
         if s.mode == Mode::Background || s.capture_mode == CaptureScopeMode::App {
-            canvas.fill_round_rect(pad, y, w - pad * 2.0, 28.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
+            canvas.fill_round_rect(pad, y, w - pad * 2.0, 30.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
             let app_lbl = if s.private_app.is_empty() {
                 "Pick an app for Background / Private mode…".into()
             } else {
                 format!("Private app: {}", s.private_app)
             };
-            canvas.draw_text(&app_lbl, pad + 10.0, y, w - pad * 2.0 - 30.0, 28.0, TypeStyle::Callout, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-            canvas.draw_text("▾", w - pad - 20.0, y, 16.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
-            ui.hits.push(pad, y, w - pad * 2.0, 28.0, PopoverAction::CyclePrivateApp);
-            y += 34.0;
+            canvas.draw_text(&app_lbl, pad + 10.0, y, w - pad * 2.0 - 30.0, 30.0, TypeStyle::Callout, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text("▾", w - pad - 20.0, y, 16.0, 30.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
+            ui.hits.push(pad, y, w - pad * 2.0, 30.0, PopoverAction::CyclePrivateApp);
+            y += 42.0;
         }
 
         // Answer card
         if let Some(ref ans) = s.answer {
             let body_h = answer_body_height(ans) as f32;
-            let card_h = body_h + 62.0;
+            let card_h = body_h + 64.0;
             canvas.fill_rect(0.0, y, w, 1.0, palette::HAIRLINE.resolve(dark));
-            y += 10.0;
+            y += 12.0;
             canvas.fill_round_rect(pad, y, w - pad * 2.0, card_h, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
             let title = if s.answer_is_problem { "What happened" } else { "Answer" };
-            canvas.draw_text(title, pad + 10.0, y + 6.0, 120.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
-            canvas.draw_text("Dismiss", w - pad - 58.0, y + 6.0, 48.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
-            ui.hits.push(w - pad - 60.0, y + 4.0, 52.0, 20.0, PopoverAction::DismissAnswer);
+            canvas.draw_text(title, pad + 12.0, y + 8.0, 120.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text("Dismiss", w - pad - 60.0, y + 8.0, 48.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
+            ui.hits.push(w - pad - 62.0, y + 6.0, 52.0, 20.0, PopoverAction::DismissAnswer);
 
-            canvas.draw_text(ans, pad + 10.0, y + 24.0, w - pad * 2.0 - 20.0, body_h, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Top, true);
-            let btn_y = y + 28.0 + body_h;
-            paint_secondary_button(canvas, pad + 10.0, btn_y, 62.0, 26.0, "Copy", hovered == Some(PopoverAction::CopyAnswer), dark);
-            ui.hits.push(pad + 10.0, btn_y, 62.0, 26.0, PopoverAction::CopyAnswer);
+            canvas.draw_text(ans, pad + 12.0, y + 26.0, w - pad * 2.0 - 24.0, body_h, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Top, true);
+            let btn_y = y + 30.0 + body_h;
+            paint_secondary_button(canvas, pad + 12.0, btn_y, 64.0, 26.0, "Copy", hovered == Some(PopoverAction::CopyAnswer), dark);
+            ui.hits.push(pad + 12.0, btn_y, 64.0, 26.0, PopoverAction::CopyAnswer);
             if !s.answer_is_problem {
-                paint_primary_button(canvas, pad + 78.0, btn_y, 68.0, 26.0, "Insert", hovered == Some(PopoverAction::InsertAnswer), dark);
-                ui.hits.push(pad + 78.0, btn_y, 68.0, 26.0, PopoverAction::InsertAnswer);
+                paint_primary_button(canvas, pad + 82.0, btn_y, 70.0, 26.0, "Insert", hovered == Some(PopoverAction::InsertAnswer), dark);
+                ui.hits.push(pad + 82.0, btn_y, 70.0, 26.0, PopoverAction::InsertAnswer);
             }
-            y += card_h + 8.0;
+            y += card_h + 12.0;
         }
 
         // Now active task
         if let Some(ref title) = s.active_title {
             canvas.fill_rect(0.0, y, w, 1.0, palette::HAIRLINE.resolve(dark));
-            y += 8.0;
-            let card_h = 40.0 + s.active_steps.len().min(4) as f32 * 24.0;
+            y += 12.0;
+            let card_h = 44.0 + s.active_steps.len().min(4) as f32 * 24.0;
             canvas.fill_round_rect(pad, y, w - pad * 2.0, card_h, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
-            canvas.draw_text(title, pad + 10.0, y + 8.0, w - pad * 2.0 - 110.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-            canvas.draw_text(&format_elapsed(s.active_elapsed), w - pad - 104.0, y + 8.0, 40.0, 20.0, TypeStyle::Mono, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
+            canvas.draw_text(title, pad + 12.0, y + 10.0, w - pad * 2.0 - 114.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(&format_elapsed(s.active_elapsed), w - pad - 108.0, y + 10.0, 42.0, 20.0, TypeStyle::Mono, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
 
             // Stop pill
-            let stx = w - pad - 58.0;
-            let sty = y + 7.0;
+            let stx = w - pad - 60.0;
+            let sty = y + 9.0;
             canvas.fill_round_rect(stx, sty, 50.0, 22.0, 11.0, palette::SURFACE.resolve(dark));
             canvas.stroke_round_rect(stx, sty, 50.0, 22.0, 11.0, palette::HAIRLINE_STRONG.resolve(dark), 0.75);
             canvas.fill_round_rect(stx + 8.0, sty + 7.5, 7.0, 7.0, 1.5, palette::CUTAWAY.resolve(dark));
             canvas.draw_text("Stop", stx + 16.0, sty, 30.0, 22.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Center, AlignV::Center, false);
             ui.hits.push(stx, sty, 50.0, 22.0, PopoverAction::StopTask);
 
-            let mut sy = y + 34.0;
+            let mut sy = y + 36.0;
             for (stxt, sst, ms) in s.active_steps.iter().take(4) {
                 paint_step_glyph(canvas, pad + 18.0, sy + 12.0, *sst, 0.0, dark);
-                canvas.draw_text(stxt, pad + 34.0, sy, w - pad * 2.0 - 92.0, 24.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text(stxt, pad + 34.0, sy, w - pad * 2.0 - 94.0, 24.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
                 if *ms > 0.0 {
-                    canvas.draw_text(&format!("{:.1} s", ms / 1000.0), w - pad - 54.0, sy, 44.0, 24.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
+                    canvas.draw_text(&format!("{:.1} s", ms / 1000.0), w - pad - 56.0, sy, 44.0, 24.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
                 }
                 sy += 24.0;
             }
-            y += card_h + 10.0;
+            y += card_h + 12.0;
         }
 
         // Recent
         canvas.fill_rect(0.0, y, w, 1.0, palette::HAIRLINE.resolve(dark));
-        y += 10.0;
-        canvas.draw_text("Recent", pad, y, 100.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
-        canvas.draw_text("See all", w - pad - 60.0, y, 60.0, 16.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
-        ui.hits.push(w - pad - 60.0, y, 60.0, 18.0, PopoverAction::OpenHistory);
-        y += 20.0;
+        y += 12.0;
+        canvas.draw_text("Recent", pad, y, 100.0, 18.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+        let see_col = if hovered == Some(PopoverAction::OpenHistory) { palette::CANOPY.resolve(dark) } else { palette::INK2.resolve(dark) };
+        canvas.draw_text("See all", w - pad - 60.0, y, 60.0, 18.0, TypeStyle::Callout, see_col, AlignH::Right, AlignV::Center, false);
+        ui.hits.push(w - pad - 60.0, y, 60.0, 20.0, PopoverAction::OpenHistory);
+        y += 24.0;
 
         if s.recent.is_empty() {
-            canvas.draw_text("Nothing yet. Ask for something above.", pad, y, w - pad * 2.0, 24.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text("Nothing yet. Ask for something above.", pad, y, w - pad * 2.0, 28.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
         } else {
             for (title, landed, dur, _age) in s.recent.iter().take(4) {
-                paint_step_glyph(canvas, pad + 8.0, y + 13.0, if *landed { StepStatus::Done } else { StepStatus::Failed }, 0.0, dark);
-                canvas.draw_text(title, pad + 24.0, y, w - pad * 2.0 - 76.0, 26.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-                canvas.draw_text(&format_duration(*dur), w - pad - 48.0, y, 48.0, 26.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
-                y += 26.0;
+                paint_step_glyph(canvas, pad + 8.0, y + 14.0, if *landed { StepStatus::Done } else { StepStatus::Failed }, 0.0, dark);
+                canvas.draw_text(title, pad + 26.0, y, w - pad * 2.0 - 80.0, 28.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text(&format_duration(*dur), w - pad - 48.0, y, 48.0, 28.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
+                y += 28.0;
             }
         }
 
         // Footer
-        let fy = h - 34.0;
+        let fy = h - 42.0;
         canvas.fill_rect(0.0, fy, w, 1.0, palette::HAIRLINE.resolve(dark));
-        canvas.draw_text("History", pad, fy + 6.0, 52.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        ui.hits.push(pad, fy + 6.0, 52.0, 22.0, PopoverAction::OpenHistory);
+        let col_hist = if hovered == Some(PopoverAction::OpenHistory) { palette::INK.resolve(dark) } else { palette::INK2.resolve(dark) };
+        let col_set = if hovered == Some(PopoverAction::OpenSettings) { palette::INK.resolve(dark) } else { palette::INK2.resolve(dark) };
+        let col_ob = if hovered == Some(PopoverAction::OpenOnboarding) { palette::INK.resolve(dark) } else { palette::INK2.resolve(dark) };
+        let col_quit = if hovered == Some(PopoverAction::Quit) { palette::CUTAWAY.resolve(dark) } else { palette::INK2.resolve(dark) };
 
-        canvas.draw_text("Settings", pad + 60.0, fy + 6.0, 58.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        ui.hits.push(pad + 60.0, fy + 6.0, 58.0, 22.0, PopoverAction::OpenSettings);
+        canvas.draw_text("History", pad, fy + 9.0, 56.0, 24.0, TypeStyle::Callout, col_hist, AlignH::Left, AlignV::Center, false);
+        ui.hits.push(pad, fy + 9.0, 56.0, 24.0, PopoverAction::OpenHistory);
 
-        canvas.draw_text("Setup", pad + 126.0, fy + 6.0, 44.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-        ui.hits.push(pad + 126.0, fy + 6.0, 44.0, 22.0, PopoverAction::OpenOnboarding);
+        canvas.draw_text("Settings", pad + 68.0, fy + 9.0, 60.0, 24.0, TypeStyle::Callout, col_set, AlignH::Left, AlignV::Center, false);
+        ui.hits.push(pad + 68.0, fy + 9.0, 60.0, 24.0, PopoverAction::OpenSettings);
 
-        canvas.draw_text("Quit", w - pad - 36.0, fy + 6.0, 36.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
-        ui.hits.push(w - pad - 36.0, fy + 6.0, 36.0, 22.0, PopoverAction::Quit);
+        canvas.draw_text("Setup", pad + 140.0, fy + 9.0, 48.0, 24.0, TypeStyle::Callout, col_ob, AlignH::Left, AlignV::Center, false);
+        ui.hits.push(pad + 140.0, fy + 9.0, 48.0, 24.0, PopoverAction::OpenOnboarding);
+
+        canvas.draw_text("Quit", w - pad - 40.0, fy + 9.0, 40.0, 24.0, TypeStyle::Callout, col_quit, AlignH::Right, AlignV::Center, false);
+        ui.hits.push(w - pad - 40.0, fy + 9.0, 40.0, 24.0, PopoverAction::Quit);
     });
 }
 

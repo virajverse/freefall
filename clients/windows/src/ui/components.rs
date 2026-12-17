@@ -105,24 +105,31 @@ pub fn paint_mode_segments<A: Clone>(
     hits: &mut HitList<A>,
     make_action: impl Fn(Mode) -> A,
 ) {
-    let h = 28.0;
-    canvas.fill_round_rect(x, y, w, h, 9.0, palette::SURFACE_SUNKEN.resolve(dark));
+    let h = 30.0;
+    let track = if dark {
+        palette::SURFACE_SUNKEN.resolve(dark)
+    } else {
+        Rgba::from_hex(0xECEEF2, 1.0)
+    };
+    canvas.fill_round_rect(x, y, w, h, 9.0, track);
     let modes = [Mode::DryRun, Mode::Background, Mode::Drive, Mode::Guide];
-    let seg_w = (w - 4.0 - 6.0) / 4.0;
+    let seg_w = (w - 5.0 - 6.0) / 4.0;
     for (idx, m) in modes.iter().enumerate() {
-        let sx = x + 2.0 + idx as f32 * (seg_w + 2.0);
-        let sy = y + 2.0;
-        let sh = 24.0;
+        let sx = x + 2.5 + idx as f32 * (seg_w + 2.0);
+        let sy = y + 2.5;
+        let sh = h - 5.0;
         let selected = *m == current;
         let needs_consent = *m == Mode::Drive && !drive_allowed;
         if selected {
-            canvas.fill_round_rect(sx, sy + 1.0, seg_w, sh, radius::SEGMENT, Rgba::BLACK.with_alpha(0.08));
+            canvas.fill_round_rect(sx, sy + 0.8, seg_w, sh, radius::SEGMENT, Rgba::BLACK.with_alpha(0.08));
             canvas.fill_round_rect(sx, sy, seg_w, sh, radius::SEGMENT, palette::SURFACE.resolve(dark));
         }
         let col = if needs_consent {
-            palette::INK2.resolve(dark)
-        } else {
+            palette::INK3.resolve(dark)
+        } else if selected {
             palette::INK.resolve(dark)
+        } else {
+            palette::INK2.resolve(dark)
         };
         canvas.draw_text_custom(
             mode_title(*m),
@@ -226,4 +233,180 @@ pub fn paint_section_header(canvas: &Canvas, x: f32, y: f32, w: f32, title: &str
         AlignV::Center,
         false,
     );
+}
+
+pub fn paint_close_icon(canvas: &Canvas, cx: f32, cy: f32, half: f32, color: Rgba) {
+    canvas.draw_line([cx - half, cy - half], [cx + half, cy + half], color, 1.5, false);
+    canvas.draw_line([cx + half, cy - half], [cx - half, cy + half], color, 1.5, false);
+}
+
+pub fn paint_gear_icon(canvas: &Canvas, cx: f32, cy: f32, r: f32, color: Rgba) {
+    use std::f32::consts::TAU;
+    let ring_r = r * 0.54;
+    let inner_r = r * 0.25;
+    let tooth_in = r * 0.66;
+    let tooth_out = r * 0.96;
+    canvas.stroke_circle(cx, cy, ring_r, color, 1.45);
+    canvas.fill_circle(cx, cy, inner_r, color.with_alpha(0.0)); // keep clear center
+    for i in 0..8 {
+        let a = (i as f32 / 8.0) * TAU;
+        let (s, c) = a.sin_cos();
+        canvas.draw_line(
+            [cx + tooth_in * c, cy + tooth_in * s],
+            [cx + tooth_out * c, cy + tooth_out * s],
+            color,
+            1.5,
+            false,
+        );
+    }
+}
+
+pub fn paint_mic_icon(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Rgba) {
+    use std::f32::consts::PI;
+    let k = size / 14.0;
+    let cap_w = 4.6 * k;
+    let cap_h = 7.6 * k;
+    canvas.fill_round_rect(
+        cx - cap_w / 2.0,
+        cy - 5.6 * k,
+        cap_w,
+        cap_h,
+        cap_w / 2.0,
+        color,
+    );
+    let cradle_r = 4.2 * k;
+    let arc_cy = cy - 0.6 * k;
+    if let Some(geo) = canvas.build_path(|pb| {
+        let steps = 14;
+        pb.begin_hollow(cx - cradle_r, arc_cy);
+        for i in 1..=steps {
+            let a = PI - (i as f32 / steps as f32) * PI;
+            pb.line_to(cx + cradle_r * a.cos(), arc_cy + cradle_r * a.sin());
+        }
+        pb.end_open();
+    }) {
+        canvas.stroke_path(&geo, color, 1.35 * k, false);
+    }
+    let stem_top = arc_cy + cradle_r;
+    let base_y = cy + 5.7 * k;
+    canvas.draw_line([cx, stem_top], [cx, base_y], color, 1.35 * k, false);
+    canvas.draw_line([cx - 2.6 * k, base_y], [cx + 2.6 * k, base_y], color, 1.35 * k, false);
+}
+
+pub fn paint_play_icon(canvas: &Canvas, cx: f32, cy: f32, r: f32, color: Rgba) {
+    if let Some(geo) = canvas.build_path(|pb| {
+        pb.begin_filled(cx - r * 0.55, cy - r * 0.78);
+        pb.line_to(cx + r * 0.85, cy);
+        pb.line_to(cx - r * 0.55, cy + r * 0.78);
+        pb.end_closed();
+    }) {
+        canvas.fill_path(&geo, color);
+    }
+}
+
+pub fn paint_segmented_track<A: Clone>(
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    labels: &[&str],
+    selected_idx: Option<usize>,
+    dark: bool,
+    hits: &mut HitList<A>,
+    make_action: impl Fn(usize) -> A,
+) {
+    if labels.is_empty() {
+        return;
+    }
+    let track = if dark {
+        palette::SURFACE_SUNKEN.resolve(dark)
+    } else {
+        Rgba::from_hex(0xECEEF2, 1.0)
+    };
+    canvas.fill_round_rect(x, y, w, h, 8.5, track);
+    let pad = 2.5;
+    let inner_w = w - pad * 2.0;
+    let gap = 2.0;
+    let seg_w = (inner_w - gap * (labels.len() as f32 - 1.0)) / labels.len() as f32;
+    let sh = h - pad * 2.0;
+    for (idx, lbl) in labels.iter().enumerate() {
+        let sx = x + pad + idx as f32 * (seg_w + gap);
+        let sy = y + pad;
+        let sel = selected_idx == Some(idx);
+        if sel {
+            canvas.fill_round_rect(sx, sy + 0.8, seg_w, sh, 6.5, Rgba::BLACK.with_alpha(0.08));
+            canvas.fill_round_rect(sx, sy, seg_w, sh, 6.5, palette::SURFACE.resolve(dark));
+        }
+        canvas.draw_text_custom(
+            lbl,
+            sx + 4.0,
+            sy,
+            seg_w - 8.0,
+            sh,
+            12.0,
+            if sel { 600 } else { 400 },
+            false,
+            if sel { palette::INK.resolve(dark) } else { palette::INK2.resolve(dark) },
+            AlignH::Center,
+            AlignV::Center,
+            false,
+        );
+        hits.push(sx, sy, seg_w, sh, make_action(idx));
+    }
+}
+
+pub fn paint_pill_chip(
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    selected: bool,
+    hovered: bool,
+    status_dot: Option<Rgba>,
+    dark: bool,
+) {
+    let fill = if selected {
+        palette::CANOPY_SOFT.resolve(dark)
+    } else if hovered {
+        palette::SURFACE.resolve(dark)
+    } else if dark {
+        palette::SURFACE.resolve(dark).with_alpha(0.55)
+    } else {
+        Rgba::WHITE.with_alpha(0.88)
+    };
+    let stroke = if selected {
+        palette::CANOPY.resolve(dark)
+    } else if hovered {
+        palette::HAIRLINE_STRONG.resolve(dark)
+    } else {
+        palette::HAIRLINE.resolve(dark)
+    };
+    canvas.fill_round_rect(x, y, w, h, 7.5, fill);
+    canvas.stroke_round_rect(x, y, w, h, 7.5, stroke, if selected { 1.25 } else { 0.65 });
+    let text_col = if selected {
+        palette::CANOPY.resolve(dark)
+    } else {
+        palette::INK.resolve(dark)
+    };
+    let pad_r = if status_dot.is_some() { 14.0 } else { 6.0 };
+    canvas.draw_text_custom(
+        label,
+        x + 6.0,
+        y,
+        w - 6.0 - pad_r,
+        h,
+        12.0,
+        if selected { 600 } else { 400 },
+        false,
+        text_col,
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
+    if let Some(dot) = status_dot {
+        canvas.fill_circle(x + w - 9.0, y + h / 2.0, 2.8, dot);
+    }
 }
