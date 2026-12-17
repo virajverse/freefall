@@ -36,6 +36,7 @@ fn task_book_and_settings_roundtrip() {
     assert_eq!(loaded.tts_voice, "en-US-ChristopherNeural");
     assert_eq!(loaded.tts_rate, "+0%");
     assert_eq!(loaded.tts_server_url, "http://127.0.0.1:5050");
+    assert_eq!(loaded.brain_url, "ws://127.0.0.1:63749/v1/session");
     assert_eq!(clean_tts_text("## Title\n- **Bold** `code`\n```py\nprint(1)\n```\nDone."), "Title. Bold code. Done.");
     let _ = std::fs::remove_file(&tmp);
 

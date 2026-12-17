@@ -467,7 +467,7 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
 
                 let model_edit = mk_edit(MODEL_INPUT_ID, 0, "vendor:model (e.g. openai-compatible:gpt-4o)");
                 let url_edit = mk_edit(URL_INPUT_ID, 0, "Custom https://.../v1 or http://localhost:.../v1");
-                let brain_edit = mk_edit(BRAIN_INPUT_ID, 0, "ws://127.0.0.1:8765/v1/session");
+                let brain_edit = mk_edit(BRAIN_INPUT_ID, 0, super::state::DEFAULT_UI_BRAIN_URL);
                 let key_edit = mk_edit(KEY_INPUT_ID, ES_PASSWORD as u32, "Paste secret API key…");
                 let custom_env_edit = mk_edit(CUSTOM_ENV_INPUT_ID, 0, "Env var (e.g. GROQ_API_KEY)");
                 let note_app_edit = mk_edit(NOTE_APP_INPUT_ID, 0, "App exe (e.g. notepad)");
@@ -598,7 +598,7 @@ fn populate_brain_fields(st: &SettingsUi) {
     set_edit_string(st.url_edit, url_val);
 
     let burl = if st.settings.brain_url.trim().is_empty() {
-        freefall_protocol::DEFAULT_BRAIN_URL
+        super::state::DEFAULT_UI_BRAIN_URL
     } else {
         st.settings.brain_url.as_str()
     };

@@ -241,15 +241,23 @@ fn brain_fingerprint(cfg: &BridgeConfig, ks: &KeyStore) -> BrainFingerprint {
     )
 }
 
-fn pick_free_loopback_addr() -> Option<SocketAddr> {
+fn pick_managed_brain_addr(preferred: SocketAddr) -> SocketAddr {
+    if !crate::brain::listening(preferred)
+        && std::net::TcpListener::bind(preferred).is_ok()
+    {
+        return preferred;
+    }
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .ok()
         .and_then(|l| l.local_addr().ok())
+        .unwrap_or(preferred)
 }
 
 fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize) -> Result<Option<ManagedBrain>, String> {
     let requested_addr: SocketAddr = loopback_addr(&cfg.brain_url)?;
-    let is_default_url = cfg.brain_url.trim() == freefall_protocol::DEFAULT_BRAIN_URL;
+    let trimmed = cfg.brain_url.trim();
+    let is_default_url = trimmed == super::state::DEFAULT_UI_BRAIN_URL
+        || trimmed == freefall_protocol::DEFAULT_BRAIN_URL;
     if !cfg.auto_start_brain {
         if crate::brain::listening(requested_addr) {
             return Ok(None);
@@ -259,9 +267,8 @@ fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToU
     if !is_default_url && crate::brain::listening(requested_addr) {
         return Ok(None);
     }
-    // Always bind a dedicated free loopback port for managed brains so another
-    // local service (e.g. port 8765) or a restarting previous brain never collides.
-    let addr = pick_free_loopback_addr().unwrap_or(requested_addr);
+    // Prefer the unique default port (63749) when completely free; otherwise pick an ephemeral loopback port.
+    let addr = pick_managed_brain_addr(requested_addr);
     let url = format!("ws://{addr}/v1/session");
     let Some(python) = find_python_for_brain() else {
         return Err("Cannot find bundled or .venv Python to start `freefall serve`.".into());

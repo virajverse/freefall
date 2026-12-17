@@ -21,6 +21,8 @@ pub const DEFAULT_TTS_ENGINE: &str = "edge";
 pub const DEFAULT_TTS_VOICE: &str = "en-US-ChristopherNeural";
 pub const DEFAULT_TTS_RATE: &str = "+0%";
 pub const DEFAULT_TTS_SERVER_URL: &str = "http://127.0.0.1:5050";
+pub const DEFAULT_UI_BRAIN_PORT: u16 = 63749;
+pub const DEFAULT_UI_BRAIN_URL: &str = "ws://127.0.0.1:63749/v1/session";
 
 fn default_stt_spec() -> String { DEFAULT_STT_SPEC.to_string() }
 fn default_tts_engine() -> String { DEFAULT_TTS_ENGINE.to_string() }
@@ -344,7 +346,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::DryRun,
-            brain_url: freefall_protocol::DEFAULT_BRAIN_URL.to_string(),
+            brain_url: DEFAULT_UI_BRAIN_URL.to_string(),
             provider: DEFAULT_PROVIDER_SPEC.to_string(),
             decider: String::new(),
             stt: DEFAULT_STT_SPEC.to_string(),
@@ -387,6 +389,9 @@ impl Settings {
             .ok()
             .and_then(|raw| serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok())
             .unwrap_or_default();
+        if s.brain_url.trim().is_empty() || s.brain_url.trim() == freefall_protocol::DEFAULT_BRAIN_URL {
+            s.brain_url = DEFAULT_UI_BRAIN_URL.to_string();
+        }
         if s.stt.trim().is_empty() {
             s.stt = DEFAULT_STT_SPEC.to_string();
         }
