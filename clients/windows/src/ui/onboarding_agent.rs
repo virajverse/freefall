@@ -12,7 +12,7 @@ pub const MODEL_CHOICES: &[(&str, &str, &str, &str)] = &[
     ("openrouter:google/gemini-3.1-flash-lite", "openrouter", "OpenRouter", "One key for Gemini, Claude, GPT"),
     ("openai:gpt-5.4", "openai", "OpenAI GPT", "Strong planning & reasoning"),
     ("anthropic:claude-sonnet-4-6", "anthropic", "Anthropic Claude", "Accurate desktop & tool use"),
-    ("gemini:gemini-2.5-flash", "gemini", "Google Gemini", "Fast vision & Live mode"),
+    ("gemini:gemini-2.5-flash", "gemini", "Google Gemini", "2.5 / 3.8 Flash, Hydrogen + STT & Live"),
     ("groq:qwen/qwen3.8-27b", "groq", "Groq Vision", "Ultra-fast Qwen vision + Whisper STT"),
     ("ollama:qwen2.5vl", "ollama", "Local (Ollama)", "Offline on your PC — no key"),
     ("openai-compatible:gpt-4o", "openai-compatible", "Custom / Compatible", "Custom Base URL & API key"),

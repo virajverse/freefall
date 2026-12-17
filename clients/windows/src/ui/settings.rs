@@ -583,7 +583,34 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 let c1y = y;
                 canvas.fill_round_rect(x, c1y, rw, 226.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark).with_alpha(0.65));
                 canvas.stroke_round_rect(x, c1y, rw, 226.0, radius::CARD, palette::HAIRLINE.resolve(dark), 0.75);
-                canvas.draw_text("Model & Endpoint", x + 16.0, c1y + 10.0, 220.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text("Model & Endpoint", x + 16.0, c1y + 10.0, 180.0, 22.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+
+                let (cur_v, cur_m) = split_provider_spec(&st.settings.provider);
+                if cur_v == "gemini" {
+                    let gem_specs = [
+                        "gemini:gemini-2.5-flash",
+                        "gemini:gemini-3.8-flash",
+                        "gemini:gemini-4-hydrogen",
+                    ];
+                    let g_idx = match cur_m {
+                        "gemini-3.8-flash" => Some(1),
+                        "gemini-4-hydrogen" => Some(2),
+                        "gemini-2.5-flash" => Some(0),
+                        _ => None,
+                    };
+                    paint_segmented_track(
+                        canvas,
+                        x + rw - 318.0,
+                        c1y + 8.0,
+                        302.0,
+                        24.0,
+                        &["2.5 Flash", "3.8 Flash", "4 Hydrogen"],
+                        g_idx,
+                        dark,
+                        &mut st.hits,
+                        |idx| SetHit::SelectPreset(gem_specs[idx].into()),
+                    );
+                }
 
                 let presets = [
                     ("openrouter:google/gemini-3.1-flash-lite", "OpenRouter"),
@@ -597,7 +624,6 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                     ("openai-compatible:gpt-4o", "Custom URL"),
                     ("fake:demo", "Demo"),
                 ];
-                let (cur_v, _) = split_provider_spec(&st.settings.provider);
                 let pw = (rw - 32.0 - 4.0 * 8.0) / 5.0;
                 for (i, (spec, lbl)) in presets.iter().enumerate() {
                     let px = x + 16.0 + (i % 5) as f32 * (pw + 8.0);
@@ -813,6 +839,7 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 let stt_vendor = split_provider_spec(&st.settings.stt).0;
                 let key_vendor = match stt_vendor {
                     "openai" => "openai",
+                    "gemini" => "gemini",
                     "deepgram" => "deepgram",
                     _ => "groq",
                 };
@@ -820,6 +847,8 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 let key_btn = match (key_vendor, has_key) {
                     ("groq", true) => "Groq Key Ready",
                     ("groq", false) => "Add Groq Key…",
+                    ("gemini", true) => "Gemini Key Ready",
+                    ("gemini", false) => "Add Gemini Key…",
                     ("openai", true) => "OpenAI Key Ready",
                     ("openai", false) => "Add OpenAI Key…",
                     ("deepgram", true) => "Deepgram Ready",
@@ -830,7 +859,7 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
 
                 let stt_presets = [
                     ("groq:whisper-large-v3-turbo", "Groq Whisper Turbo"),
-                    ("groq:whisper-large-v3", "Groq Whisper v3"),
+                    ("gemini:gemini-2.5-flash", "Gemini Audio STT"),
                     ("openai:gpt-4o-mini-transcribe", "OpenAI Transcribe"),
                     ("whisper-local:whisper-1", "Local Whisper (:8178)"),
                     ("parakeet:v3", "On-device Parakeet"),
@@ -880,7 +909,9 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 } else {
                     let stt_hint = match stt_vendor {
                         "groq" if has_key => "Groq Turbo ready (HI + EN)",
-                        "groq" => "Add Groq Key or use Google Free",
+                        "groq" => "Add Groq Key or switch STT",
+                        "gemini" if has_key => "Gemini ready — 1 key for all",
+                        "gemini" => "Add Gemini Key in Brain & Keys",
                         "google-free" | "viraj" => "Zero-key fallback active",
                         "whisper-local" => "Local server 127.0.0.1:8178",
                         _ => "Ready with matching key",
@@ -1243,9 +1274,29 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         SetHit::SelectPreset(spec) => {
                             s.settings.provider = spec.clone();
                             s.selected_vendor = vendor_for_provider(&spec);
+                            let ks = KeyStore::default_store();
+                            let cur_stt_v = split_provider_spec(&s.settings.stt).0;
+                            let cur_stt_missing_key = matches!(cur_stt_v, "groq" | "openai" | "gemini" | "deepgram" | "deepseek") && !ks.has(cur_stt_v);
+                            let synced = if cur_stt_missing_key {
+                                match s.selected_vendor.as_str() {
+                                    "gemini" => Some("gemini:gemini-2.5-flash"),
+                                    "groq" => Some("groq:whisper-large-v3-turbo"),
+                                    "openai" => Some("openai:gpt-4o-mini-transcribe"),
+                                    "deepseek" => Some("deepseek:asr"),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(new_stt) = synced {
+                                s.settings.stt = new_stt.into();
+                                populate_voice_fields(s);
+                                s.brain_note = format!("Selected {spec} (STT synced to {new_stt})");
+                            } else {
+                                s.brain_note = format!("Selected {spec}");
+                            }
                             populate_brain_fields(s);
                             resync = true;
-                            s.brain_note = format!("Selected {spec}");
                         }
                         SetHit::ApplyModelSpec => {
                             let spec = read_edit_string(s.model_edit);

@@ -132,6 +132,26 @@ def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     assert cfg.stt == Config().stt
 
 
+@pytest.mark.parametrize(
+    ("provider", "env_var", "expected_stt", "default_stt"),
+    [
+        ("gemini:gemini-3.8-flash", "GEMINI_API_KEY", "gemini:gemini-2.5-flash", "openai:gpt-4o-mini-transcribe"),
+        ("groq:qwen/qwen3.8-27b", "GROQ_API_KEY", "groq:whisper-large-v3-turbo", "openai:gpt-4o-mini-transcribe"),
+        ("openai:gpt-5.4", "OPENAI_API_KEY", "openai:gpt-4o-mini-transcribe", "groq:whisper-large-v3-turbo"),
+    ],
+)
+def test_serve_single_key_falls_back_stt_to_active_planner(monkeypatch, provider, env_var, expected_stt, default_stt):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv(env_var, "x")
+    cfg = Config(provider=provider, decider="local", stt=default_stt)
+    notes = serve_notes(cfg)
+    assert cfg.stt == expected_stt and any(expected_stt in n for n in notes)
+    # Local/keyless STT choices are never replaced even with a planner key set.
+    local_cfg = Config(provider=provider, decider="local", stt="whisper-local")
+    serve_notes(local_cfg)
+    assert local_cfg.stt == "whisper-local"
+
+
 def test_serve_says_where_the_key_came_from(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)

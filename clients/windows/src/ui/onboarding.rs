@@ -330,9 +330,7 @@ fn paint_ob(canvas: &Canvas, w: f32, h: f32, dark: bool) {
                 let keys = KeyStore::default_store();
                 let stt_vendor = st.stt.split(':').next().unwrap_or("");
                 let stt_ready = match stt_vendor {
-                    "groq" => keys.has("groq"),
-                    "openai" | "openai-compatible" => keys.has(stt_vendor),
-                    "deepgram" => keys.has("deepgram"),
+                    "groq" | "gemini" | "openai" | "openai-compatible" | "deepgram" => keys.has(stt_vendor),
                     "google-free" | "viraj" | "whisper-local" => true,
                     _ => false,
                 };

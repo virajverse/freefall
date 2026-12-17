@@ -1515,21 +1515,31 @@ def _notes_json(args, cfg, store) -> int:
     return 0 if out["ok"] else 1
 
 
+_PLANNER_FALLBACK_STT = {
+    "deepseek": "deepseek:asr",
+    "gemini": "gemini:gemini-2.5-flash",
+    "groq": "groq:whisper-large-v3-turbo",
+    "openai": "openai:gpt-4o-mini-transcribe",
+}
+
+
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = list(cfg.kept_local)  # public #1220, applied by load_config
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
+    planner_vendor = _key_vendor(cfg.provider)
     if (
         not _vendor_has_key(cfg, cfg.stt)
-        and _key_vendor(cfg.provider) == "deepseek"
+        and planner_vendor in _PLANNER_FALLBACK_STT
         and _vendor_has_key(cfg, cfg.provider)
     ):
-        # Only when DeepSeek is the planner: it already gets the screen, so
-        # voice never goes to a company the app did not name.
-        notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
-        cfg.stt = "deepseek:asr"
+        # Reuse the active planner's own vendor when the configured STT lacks a key:
+        # it already receives screen frames, so voice never goes to an unnamed vendor.
+        fallback_stt = _PLANNER_FALLBACK_STT[planner_vendor]
+        notes.append(f"speech-to-text {cfg.stt} has no key, using {fallback_stt}")
+        cfg.stt = fallback_stt
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
