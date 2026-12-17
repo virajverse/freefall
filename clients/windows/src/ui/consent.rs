@@ -75,13 +75,12 @@ pub fn show_confirm_modal(
 }
 
 pub fn close_modal() {
-    MODAL_HWND.with(|h| {
-        if let Some(hwnd) = h.borrow_mut().take() {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+    let hwnd = MODAL_HWND.with(|h| h.borrow_mut().take());
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
-    });
+    }
     MODAL.with(|m| *m.borrow_mut() = None);
 }
 
@@ -263,13 +262,12 @@ fn finish_modal(approved: bool, stop_all: bool) {
     }
 
     let mut cb = MODAL.with(|cell| cell.borrow_mut().take());
-    MODAL_HWND.with(|h| {
-        if let Some(hwnd) = h.borrow_mut().take() {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+    let hwnd = MODAL_HWND.with(|h| h.borrow_mut().take());
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
-    });
+    }
     if let Some(ref mut data) = cb {
         (data.on_result)(approved, stop_all);
     }
@@ -366,7 +364,9 @@ extern "system" fn modal_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             }
             let cb = MODAL.with(|cell| cell.borrow_mut().take());
             MODAL_HWND.with(|h| {
-                *h.borrow_mut() = None;
+                if let Ok(mut b) = h.try_borrow_mut() {
+                    *b = None;
+                }
             });
             if let Some(mut data) = cb {
                 (data.on_result)(false, false);

@@ -393,14 +393,15 @@ fn set_click_through(hwnd: HWND, click_through: bool) {
 
 fn step_overlay() {
     let ptr = current_pointer();
-    let mut timed_out_confirm: Option<String> = None;
-    let mut on_confirm_cb_id: Option<String> = None;
+    let mut on_confirm_cb: Option<(String, Box<dyn Fn(String, bool)>)> = None;
 
-    OVERLAY.with(|cell| {
-        let Some(rc) = cell.borrow().clone() else {
-            return;
-        };
+    let rc = OVERLAY.with(|cell| cell.borrow().clone());
+    let Some(rc) = rc else {
+        return;
+    };
+    {
         let mut st = rc.borrow_mut();
+        let mut timed_out_confirm: Option<String> = None;
         let now = st.now_s();
         if let Some(id) = st.buddy.advance(ptr, now) {
             timed_out_confirm = Some(id);
@@ -538,30 +539,34 @@ fn step_overlay() {
         st.cancel_rect = new_cancel;
         st.now_rect = new_now;
 
-        if timed_out_confirm.is_some() && st.callbacks.on_confirm.is_some() {
-            on_confirm_cb_id = timed_out_confirm.take();
-        }
-        if let Some(id) = on_confirm_cb_id
-            && let Some(ref cb) = st.callbacks.on_confirm
+        if let Some(id) = timed_out_confirm.take()
+            && let Some(cb) = st.callbacks.on_confirm.take()
         {
-            cb(id, false);
+            on_confirm_cb = Some((id, cb));
         }
-    });
+    }
+    if let Some((id, cb)) = on_confirm_cb {
+        cb(id, false);
+        if let Ok(mut st) = rc.try_borrow_mut()
+            && st.callbacks.on_confirm.is_none()
+        {
+            st.callbacks.on_confirm = Some(cb);
+        }
+    }
 }
 
 fn handle_click(right: bool) {
     let ptr = current_pointer();
-    OVERLAY.with(|cell| {
-        let Some(rc) = cell.borrow().clone() else {
-            return;
-        };
-        let mut do_stop = false;
-        let mut confirm_reply: Option<(String, bool)> = None;
-        let mut copy_text: Option<String> = None;
+    let Some(rc) = OVERLAY.with(|cell| cell.borrow().clone()) else {
+        return;
+    };
+    let mut do_stop = false;
+    let mut confirm_reply: Option<(String, bool)> = None;
+    let mut copy_text: Option<String> = None;
 
-        {
-            let mut st = rc.borrow_mut();
-            let now = st.now_s();
+    {
+        let mut st = rc.borrow_mut();
+        let now = st.now_s();
             if !right {
                 if st.stop_rect.is_some_and(|r| rect_contains(r, ptr)) {
                     do_stop = true;
@@ -616,21 +621,42 @@ fn handle_click(right: bool) {
             }
         }
 
-        let st = rc.borrow();
-        if do_stop && let Some(ref cb) = st.callbacks.on_stop {
-            cb();
-        }
-        if let Some((cid, ok)) = confirm_reply
-            && let Some(ref cb) = st.callbacks.on_confirm
+    let (stop_cb, confirm_cb, copy_cb) = {
+        let mut st = rc.borrow_mut();
+        (
+            if do_stop { st.callbacks.on_stop.take() } else { None },
+            confirm_reply.as_ref().and_then(|_| st.callbacks.on_confirm.take()),
+            copy_text.as_ref().and_then(|_| st.callbacks.on_copy_text.take()),
+        )
+    };
+    if let Some(cb) = stop_cb {
+        cb();
+        if let Ok(mut st) = rc.try_borrow_mut()
+            && st.callbacks.on_stop.is_none()
         {
-            cb(cid, ok);
+            st.callbacks.on_stop = Some(cb);
         }
-        if let Some(txt) = copy_text
-            && let Some(ref cb) = st.callbacks.on_copy_text
+    }
+    if let Some((cid, ok)) = confirm_reply
+        && let Some(cb) = confirm_cb
+    {
+        cb(cid, ok);
+        if let Ok(mut st) = rc.try_borrow_mut()
+            && st.callbacks.on_confirm.is_none()
         {
-            cb(txt);
+            st.callbacks.on_confirm = Some(cb);
         }
-    });
+    }
+    if let Some(txt) = copy_text
+        && let Some(cb) = copy_cb
+    {
+        cb(txt);
+        if let Ok(mut st) = rc.try_borrow_mut()
+            && st.callbacks.on_copy_text.is_none()
+        {
+            st.callbacks.on_copy_text = Some(cb);
+        }
+    }
 }
 
 extern "system" fn overlay_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
