@@ -539,7 +539,11 @@ name = "freefall-windows"
 version = "0.2.0"
 dependencies = [
  "freefall-client-core",
+ "freefall-protocol",
+ "serde",
+ "serde_json",
  "windows",
+ "windows-numerics",
 ]
 
 [[package]]

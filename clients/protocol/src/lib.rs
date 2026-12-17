@@ -8,6 +8,7 @@
 //! every field of every client-to-brain payload.
 
 pub mod brain;
+pub mod draw;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

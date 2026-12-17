@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
+import sys
 from typing import Any, AsyncIterator
 
 import httpx
@@ -28,6 +30,21 @@ def _origin(url: str) -> str:
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
+def _default_ssl_verify() -> ssl.SSLContext | bool:
+    """Use the OS root store on Windows alongside certifi so corporate proxies
+    and custom root CAs installed in Windows trust store verify cleanly."""
+    if sys.platform != "win32":
+        return True
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        ctx.load_verify_locations(cafile=certifi.where())
+    except Exception:
+        pass
+    return ctx
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
@@ -38,6 +55,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
             timeout=DEFAULT_TIMEOUT,
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
+            verify=_default_ssl_verify(),
         )
         _clients[base_url] = (loop, c)
     else:

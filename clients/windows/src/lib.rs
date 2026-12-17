@@ -29,6 +29,8 @@ pub mod uia;
 pub mod winlist;
 
 #[cfg(windows)]
+pub mod ui;
+#[cfg(windows)]
 pub mod win;
 
 use freefall_client_core::fakes;

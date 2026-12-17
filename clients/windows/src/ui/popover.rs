@@ -1,0 +1,735 @@
+//! Floating Command Box popover (`PopoverWindow`): width 360 px.
+//!
+//! 1:1 port of `app/Sources/FreefallApp/PopoverView.swift`:
+//! - Header: DropMark + "Freefall" + live connection badge + Settings gear
+//! - Brain note / Model offer banners (when relevant)
+//! - Ask input field + Mic toggle button + "Hold [shortcut] to talk" + Instant hint
+//! - Live toggle + `Dry-run | Background | Drive | Guide` segmented bar + Private app picker
+//! - Answer card (Copy / Insert / Dismiss), `Now` active task & steps + Stop, `Recent` runs + See all
+//! - Footer: History | Settings | Quit
+
+use std::cell::RefCell;
+
+use freefall_protocol::Mode;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, GetDC, HBRUSH, HFONT, InvalidateRect,
+    PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
+    GetWindowTextLengthW, GetWindowTextW, HMENU, KillTimer, RegisterClassW, SW_HIDE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+};
+use windows::core::w;
+
+use super::app_picker::list_shareable_apps;
+use super::components::{
+    HitList, paint_canopy_switch, paint_drop_mark, paint_keycap, paint_mode_segments,
+    paint_primary_button, paint_secondary_button, paint_step_glyph,
+};
+use super::d2d::{
+    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, rgba_to_colorref,
+    set_edit_cue_banner, style_window_frame, with_d2d, work_area,
+};
+use super::state::{AppState, CaptureScopeMode, StepStatus};
+use super::theme::{Rgba, TypeStyle, palette, radius, resolve_dark};
+use super::view_state::{ConnectionStatus, format_duration, format_elapsed, mode_note, status_badge};
+
+pub const POPOVER_WIDTH: i32 = 360;
+const EDIT_ID: usize = 5001;
+const EN_CHANGE: u32 = 0x0300;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PopoverAction {
+    OpenSettings,
+    OpenHistory,
+    OpenOnboarding,
+    ToggleMic,
+    SubmitAsk,
+    ToggleLive,
+    SetMode(Mode),
+    CyclePrivateApp,
+    StopTask,
+    CopyAnswer,
+    InsertAnswer,
+    DismissAnswer,
+    RetryConnect,
+    UseDemoModel,
+    Quit,
+}
+
+pub enum PopoverHostEvent {
+    Action(PopoverAction),
+    DraftChanged(String),
+}
+
+struct PopoverUi {
+    hwnd: HWND,
+    edit_hwnd: HWND,
+    edit_font: HFONT,
+    brush_light: HBRUSH,
+    brush_dark: HBRUSH,
+    hits: HitList<PopoverAction>,
+    hovered: Option<PopoverAction>,
+    visible: bool,
+    on_event: Option<Box<dyn FnMut(PopoverHostEvent)>>,
+    snapshot: PopoverSnapshot,
+}
+
+#[derive(Clone, Default)]
+pub struct PopoverSnapshot {
+    pub status: Option<ConnectionStatus>,
+    pub status_label: String,
+    pub status_color: Option<Rgba>,
+    pub brain_note: Option<String>,
+    pub sending_text: String,
+    pub draft: String,
+    pub listening: bool,
+    pub live: bool,
+    pub live_detail: Option<String>,
+    pub mode: Mode,
+    pub drive_consent: bool,
+    pub talk_hotkey: String,
+    pub private_app: String,
+    pub capture_mode: CaptureScopeMode,
+    pub answer: Option<String>,
+    pub answer_is_problem: bool,
+    pub active_title: Option<String>,
+    pub active_elapsed: f64,
+    pub active_steps: Vec<(String, StepStatus, f64)>,
+    pub recent: Vec<(String, bool, f64, f64)>, // title, landed, dur, age_s
+    pub dark: bool,
+}
+
+impl PopoverSnapshot {
+    pub fn from_state(st: &AppState) -> Self {
+        let dark = resolve_dark(st.settings.theme_mode());
+        let (sl, sc) = status_badge(&st.status, st.menu_activity(), dark);
+        let now = super::state::now_unix();
+        let active = st.active_task();
+        Self {
+            status: Some(st.status.clone()),
+            status_label: sl,
+            status_color: Some(sc),
+            brain_note: st.brain_note.clone(),
+            sending_text: st.sending_text(),
+            draft: st.draft.clone(),
+            listening: st.listening,
+            live: st.live,
+            live_detail: st.live_detail.clone(),
+            mode: st.settings.mode,
+            drive_consent: st.settings.drive_consent,
+            talk_hotkey: st.settings.talk_hotkey.clone(),
+            private_app: st.settings.private_app.clone(),
+            capture_mode: st.settings.capture_mode,
+            answer: st.answer.clone(),
+            answer_is_problem: st.answer_is_problem,
+            active_title: active.map(|t| t.title.clone()),
+            active_elapsed: active.map(|t| t.duration(now)).unwrap_or(0.0),
+            active_steps: active
+                .map(|t| t.steps.iter().map(|s| (s.text.clone(), s.status, s.total_ms())).collect())
+                .unwrap_or_default(),
+            recent: st
+                .recent_tasks(4)
+                .into_iter()
+                .map(|t| (t.title.clone(), t.landed(), t.duration(now), (now - t.started_unix).max(0.0)))
+                .collect(),
+            dark,
+        }
+    }
+}
+
+thread_local! {
+    static POP: RefCell<Option<PopoverUi>> = const { RefCell::new(None) };
+    static ORIG_EDIT_PROC: RefCell<Option<isize>> = const { RefCell::new(None) };
+}
+
+pub fn create_popover(on_event: impl FnMut(PopoverHostEvent) + 'static) -> Result<HWND, String> {
+    unsafe {
+        let class = w!("FreefallPopover");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(popover_wndproc),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let wa = work_area();
+        let h = 480;
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class,
+            w!("Freefall"),
+            WS_POPUP | WS_CLIPCHILDREN,
+            (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8),
+            (wa.bottom - h - 12).max(wa.top + 8),
+            POPOVER_WIDTH,
+            h,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| format!("popover CreateWindowExW: {e}"))?;
+        apply_window_icon(hwnd);
+        style_window_frame(hwnd, resolve_dark(super::theme::ThemeMode::System));
+
+        let edit_hwnd = CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            52,
+            56,
+            POPOVER_WIDTH - 76,
+            24,
+            Some(hwnd),
+            Some(HMENU(EDIT_ID as isize as *mut _)),
+            None,
+            None,
+        )
+        .map_err(|e| format!("edit CreateWindowExW: {e}"))?;
+
+        let edit_font = CreateFontW(
+            -14,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            FONT_CHARSET(0),
+            FONT_OUTPUT_PRECISION(0),
+            FONT_CLIP_PRECISION(0),
+            FONT_QUALITY(0),
+            0,
+            w!("Segoe UI"),
+        );
+        SendMessageW(edit_hwnd, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+        set_edit_cue_banner(edit_hwnd, "Ask Freefall to do something");
+        let orig = SetWindowLongPtrW(edit_hwnd, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
+        ORIG_EDIT_PROC.with(|c| *c.borrow_mut() = Some(orig));
+
+        let brush_light = CreateSolidBrush(rgba_to_colorref(palette::SURFACE_SUNKEN.resolve(false)));
+        let brush_dark = CreateSolidBrush(rgba_to_colorref(palette::SURFACE_SUNKEN.resolve(true)));
+
+        POP.with(|c| {
+            *c.borrow_mut() = Some(PopoverUi {
+                hwnd,
+                edit_hwnd,
+                edit_font,
+                brush_light,
+                brush_dark,
+                hits: HitList::default(),
+                hovered: None,
+                visible: false,
+                on_event: Some(Box::new(on_event)),
+                snapshot: PopoverSnapshot::default(),
+            });
+        });
+        let _ = SetTimer(Some(hwnd), 1, 250, None);
+        Ok(hwnd)
+    }
+}
+
+pub fn update_popover(snap: PopoverSnapshot) {
+    let target_h = compute_height(&snap);
+    POP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(ref mut ui) = *b else {
+            return;
+        };
+        let dark = snap.dark;
+        let hwnd = ui.hwnd;
+        let edit_y = compute_edit_y(&snap);
+        ui.snapshot = snap;
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+            let wa = work_area();
+            let cur_h = rc.bottom - rc.top;
+            if (cur_h - target_h).abs() > 2 {
+                let new_y = rc.top.min((wa.bottom - target_h - 12).max(wa.top + 8));
+                let new_x = rc.left.clamp(wa.left + 8, (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8));
+                let _ = SetWindowPos(hwnd, None, new_x, new_y, POPOVER_WIDTH, target_h, SWP_NOACTIVATE);
+            }
+            let _ = SetWindowPos(ui.edit_hwnd, None, 52, edit_y, POPOVER_WIDTH - 76, 22, SWP_NOACTIVATE);
+            style_window_frame(hwnd, dark);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    });
+}
+
+pub fn toggle_popover() {
+    POP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(ref mut ui) = *b else {
+            return;
+        };
+        ui.visible = !ui.visible;
+        unsafe {
+            if ui.visible {
+                let wa = work_area();
+                let mut rc = RECT::default();
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(ui.hwnd, &mut rc);
+                let h = (rc.bottom - rc.top).clamp(320, (wa.bottom - wa.top - 20).max(320));
+                let _ = SetWindowPos(
+                    ui.hwnd,
+                    None,
+                    (wa.right - POPOVER_WIDTH - 12).max(wa.left + 8),
+                    (wa.bottom - h - 12).max(wa.top + 8),
+                    POPOVER_WIDTH,
+                    h,
+                    SWP_SHOWWINDOW,
+                );
+                let _ = ShowWindow(ui.hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(ui.hwnd);
+                let _ = SetFocus(Some(ui.edit_hwnd));
+            } else {
+                let _ = ShowWindow(ui.hwnd, SW_HIDE);
+            }
+        }
+    });
+}
+
+pub fn clear_edit_text() {
+    POP.with(|c| {
+        if let Some(ref ui) = *c.borrow() {
+            unsafe {
+                let _ = SetWindowTextW(ui.edit_hwnd, w!(""));
+            }
+        }
+    });
+}
+
+pub fn show_popover() {
+    POP.with(|c| {
+        let is_vis = c.borrow().as_ref().is_some_and(|u| u.visible);
+        if !is_vis {
+            drop(c.borrow());
+            toggle_popover();
+        }
+    });
+}
+
+fn answer_body_height(answer: &str) -> i32 {
+    let chars = answer.chars().count();
+    let lines = (chars / 42 + 1).max(answer.lines().count()).min(7);
+    (lines as i32 * 18).clamp(38, 128)
+}
+
+fn compute_edit_y(s: &PopoverSnapshot) -> i32 {
+    let mut y = 46;
+    if s.brain_note.is_some() && !matches!(s.status, Some(ConnectionStatus::Connected)) {
+        y += 42;
+    }
+    if matches!(s.status, Some(ConnectionStatus::Connected)) {
+        y += 24;
+    }
+    y + 9
+}
+
+fn compute_height(s: &PopoverSnapshot) -> i32 {
+    let wa = work_area();
+    let max_h = (wa.bottom - wa.top - 24).clamp(360, 680);
+    // Exact base chrome: Header(12+34) + Ask(46) + Hotkey(28) + Live(38) + Mode(58) + RecentHdr(30) + Footer(34) + pad(12) = 292
+    let mut h = 292;
+    if s.brain_note.is_some() && !matches!(s.status, Some(ConnectionStatus::Connected)) {
+        h += 42;
+    }
+    if matches!(s.status, Some(ConnectionStatus::Connected)) {
+        h += 24;
+    }
+    if s.mode == Mode::Background || s.capture_mode == CaptureScopeMode::App {
+        h += 34;
+    }
+    if let Some(ref ans) = s.answer {
+        h += 80 + answer_body_height(ans);
+    }
+    if s.active_title.is_some() {
+        h += 58 + (s.active_steps.len().min(4) as i32 * 24);
+    }
+    h += s.recent.len().max(1).min(4) as i32 * 26;
+    h.min(max_h)
+}
+
+fn paint_popover(canvas: &Canvas, w: f32, h: f32) {
+    POP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(ref mut ui) = *b else {
+            return;
+        };
+        let s = ui.snapshot.clone();
+        let dark = s.dark;
+        let hovered = ui.hovered.clone();
+        ui.hits.clear();
+
+        canvas.fill_rect(0.0, 0.0, w, h, palette::SURFACE.resolve(dark));
+        canvas.stroke_round_rect(0.5, 0.5, w - 1.0, h - 1.0, radius::POPOVER, palette::HAIRLINE_STRONG.resolve(dark), 1.0);
+
+        let pad = 14.0;
+        let mut y = 12.0;
+
+        // Header
+        paint_drop_mark(canvas, pad, y + 3.0, 16.0, dark);
+        canvas.draw_text("Freefall", pad + 24.0, y, 80.0, 22.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+
+        let sc = s.status_color.unwrap_or_else(|| palette::INK3.resolve(dark));
+        let (sl_w, _) = canvas.ctx.measure_text(&s.status_label, TypeStyle::Caption.size(), TypeStyle::Caption.weight(), false, 140.0);
+        let badge_x = w - pad - 28.0 - sl_w - 10.0;
+        canvas.fill_circle(badge_x, y + 11.0, 3.0, sc);
+        canvas.draw_text(&s.status_label, badge_x + 7.0, y, sl_w + 4.0, 22.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+
+        let gear_x = w - pad - 22.0;
+        if hovered == Some(PopoverAction::OpenSettings) {
+            canvas.fill_circle(gear_x + 11.0, y + 11.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
+        }
+        canvas.draw_text_custom("⚙", gear_x, y, 22.0, 22.0, 14.0, 400, false, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
+        ui.hits.push(gear_x, y, 22.0, 22.0, PopoverAction::OpenSettings);
+        y += 34.0;
+
+        // Brain status / problem banner
+        if let Some(ref note) = s.brain_note
+            && !matches!(s.status, Some(ConnectionStatus::Connected))
+        {
+            canvas.draw_text(note, pad, y, w - pad * 2.0 - 102.0, 34.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
+            if matches!(s.status, Some(ConnectionStatus::Unreachable(_))) {
+                canvas.draw_text("Retry", w - pad - 42.0, y, 42.0, 18.0, TypeStyle::Callout, palette::CANOPY.resolve(dark), AlignH::Right, AlignV::Center, false);
+                ui.hits.push(w - pad - 44.0, y, 44.0, 18.0, PopoverAction::RetryConnect);
+                canvas.draw_text("Use Demo", w - pad - 96.0, y + 18.0, 96.0, 16.0, TypeStyle::Caption, palette::SKY.resolve(dark), AlignH::Right, AlignV::Center, false);
+                ui.hits.push(w - pad - 96.0, y + 18.0, 96.0, 18.0, PopoverAction::UseDemoModel);
+            }
+            y += 42.0;
+        }
+        if matches!(s.status, Some(ConnectionStatus::Connected)) {
+            canvas.fill_circle(pad + 3.0, y + 9.0, 3.0, palette::CANOPY.resolve(dark));
+            canvas.draw_text(&s.sending_text, pad + 12.0, y, w - pad * 2.0 - 12.0, 18.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+            y += 24.0;
+        }
+
+        // Ask field container
+        canvas.fill_round_rect(pad, y, w - pad * 2.0, 40.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
+        canvas.stroke_round_rect(pad, y, w - pad * 2.0, 40.0, radius::FIELD, palette::CANOPY.resolve(dark).with_alpha(0.55), 1.25);
+
+        // Mic button inside Ask field
+        let mx = pad + 6.0;
+        let my = y + 6.0;
+        if s.listening {
+            canvas.fill_circle(mx + 14.0, my + 14.0, 14.0, palette::CANOPY.resolve(dark));
+            canvas.draw_text_custom("🎙", mx, my, 28.0, 28.0, 12.0, 600, false, Rgba::WHITE, AlignH::Center, AlignV::Center, false);
+        } else {
+            canvas.stroke_circle(mx + 14.0, my + 14.0, 13.5, palette::CANOPY.resolve(dark), 1.2);
+            canvas.draw_text_custom("🎙", mx, my, 28.0, 28.0, 12.0, 600, false, palette::CANOPY.resolve(dark), AlignH::Center, AlignV::Center, false);
+        }
+        ui.hits.push(mx, my, 28.0, 28.0, PopoverAction::ToggleMic);
+        if s.draft.is_empty() {
+            canvas.draw_text("Ask Freefall to do something", pad + 40.0, y + 9.0, w - pad * 2.0 - 50.0, 22.0, TypeStyle::Body, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+        }
+        y += 46.0;
+
+        // Talk shortcut hint
+        canvas.draw_text("Hold", pad, y, 28.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        let kw = paint_keycap(canvas, pad + 30.0, y, &s.talk_hotkey, s.listening, dark);
+        canvas.draw_text("to talk", pad + 36.0 + kw, y, 60.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text("Instant: “scroll down”", w - pad - 130.0, y, 130.0, 20.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
+        y += 28.0;
+
+        // Live toggle
+        let dot_c = if s.live { palette::CANOPY.resolve(dark) } else { palette::INK3.resolve(dark) };
+        canvas.fill_circle(pad + 3.0, y + 12.0, 3.0, dot_c);
+        canvas.draw_text("Live", pad + 12.0, y, 60.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+        let live_sub = if s.live {
+            s.live_detail.as_deref().unwrap_or("Listening and watching")
+        } else {
+            "Talk while it watches and acts"
+        };
+        canvas.draw_text(live_sub, pad + 12.0, y + 16.0, w - pad * 2.0 - 56.0, 14.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        let sw_r = paint_canopy_switch(canvas, w - pad - 32.0, y + 6.0, s.live, dark);
+        ui.hits.push(sw_r[0], sw_r[1], sw_r[2], sw_r[3], PopoverAction::ToggleLive);
+        y += 38.0;
+
+        // Mode segments
+        paint_mode_segments(canvas, pad, y, w - pad * 2.0, s.mode, s.drive_consent, dark, &mut ui.hits, PopoverAction::SetMode);
+        y += 32.0;
+        canvas.draw_text(mode_note(s.mode), pad, y, w - pad * 2.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        y += 26.0;
+
+        // Private app selector (when Background or App scope)
+        if s.mode == Mode::Background || s.capture_mode == CaptureScopeMode::App {
+            canvas.fill_round_rect(pad, y, w - pad * 2.0, 28.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
+            let app_lbl = if s.private_app.is_empty() {
+                "Pick an app for Background / Private mode…".into()
+            } else {
+                format!("Private app: {}", s.private_app)
+            };
+            canvas.draw_text(&app_lbl, pad + 10.0, y, w - pad * 2.0 - 30.0, 28.0, TypeStyle::Callout, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text("▾", w - pad - 20.0, y, 16.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Center, AlignV::Center, false);
+            ui.hits.push(pad, y, w - pad * 2.0, 28.0, PopoverAction::CyclePrivateApp);
+            y += 34.0;
+        }
+
+        // Answer card
+        if let Some(ref ans) = s.answer {
+            let body_h = answer_body_height(ans) as f32;
+            let card_h = body_h + 62.0;
+            canvas.fill_rect(0.0, y, w, 1.0, palette::HAIRLINE.resolve(dark));
+            y += 10.0;
+            canvas.fill_round_rect(pad, y, w - pad * 2.0, card_h, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
+            let title = if s.answer_is_problem { "What happened" } else { "Answer" };
+            canvas.draw_text(title, pad + 10.0, y + 6.0, 120.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text("Dismiss", w - pad - 58.0, y + 6.0, 48.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
+            ui.hits.push(w - pad - 60.0, y + 4.0, 52.0, 20.0, PopoverAction::DismissAnswer);
+
+            canvas.draw_text(ans, pad + 10.0, y + 24.0, w - pad * 2.0 - 20.0, body_h, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Top, true);
+            let btn_y = y + 28.0 + body_h;
+            paint_secondary_button(canvas, pad + 10.0, btn_y, 62.0, 26.0, "Copy", hovered == Some(PopoverAction::CopyAnswer), dark);
+            ui.hits.push(pad + 10.0, btn_y, 62.0, 26.0, PopoverAction::CopyAnswer);
+            if !s.answer_is_problem {
+                paint_primary_button(canvas, pad + 78.0, btn_y, 68.0, 26.0, "Insert", hovered == Some(PopoverAction::InsertAnswer), dark);
+                ui.hits.push(pad + 78.0, btn_y, 68.0, 26.0, PopoverAction::InsertAnswer);
+            }
+            y += card_h + 8.0;
+        }
+
+        // Now active task
+        if let Some(ref title) = s.active_title {
+            canvas.fill_rect(0.0, y, w, 1.0, palette::HAIRLINE.resolve(dark));
+            y += 8.0;
+            let card_h = 40.0 + s.active_steps.len().min(4) as f32 * 24.0;
+            canvas.fill_round_rect(pad, y, w - pad * 2.0, card_h, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
+            canvas.draw_text(title, pad + 10.0, y + 8.0, w - pad * 2.0 - 110.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(&format_elapsed(s.active_elapsed), w - pad - 104.0, y + 8.0, 40.0, 20.0, TypeStyle::Mono, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
+
+            // Stop pill
+            let stx = w - pad - 58.0;
+            let sty = y + 7.0;
+            canvas.fill_round_rect(stx, sty, 50.0, 22.0, 11.0, palette::SURFACE.resolve(dark));
+            canvas.stroke_round_rect(stx, sty, 50.0, 22.0, 11.0, palette::HAIRLINE_STRONG.resolve(dark), 0.75);
+            canvas.fill_round_rect(stx + 8.0, sty + 7.5, 7.0, 7.0, 1.5, palette::CUTAWAY.resolve(dark));
+            canvas.draw_text("Stop", stx + 16.0, sty, 30.0, 22.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Center, AlignV::Center, false);
+            ui.hits.push(stx, sty, 50.0, 22.0, PopoverAction::StopTask);
+
+            let mut sy = y + 34.0;
+            for (stxt, sst, ms) in s.active_steps.iter().take(4) {
+                paint_step_glyph(canvas, pad + 18.0, sy + 12.0, *sst, 0.0, dark);
+                canvas.draw_text(stxt, pad + 34.0, sy, w - pad * 2.0 - 92.0, 24.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                if *ms > 0.0 {
+                    canvas.draw_text(&format!("{:.1} s", ms / 1000.0), w - pad - 54.0, sy, 44.0, 24.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
+                }
+                sy += 24.0;
+            }
+            y += card_h + 10.0;
+        }
+
+        // Recent
+        canvas.fill_rect(0.0, y, w, 1.0, palette::HAIRLINE.resolve(dark));
+        y += 10.0;
+        canvas.draw_text("Recent", pad, y, 100.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text("See all", w - pad - 60.0, y, 60.0, 16.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
+        ui.hits.push(w - pad - 60.0, y, 60.0, 18.0, PopoverAction::OpenHistory);
+        y += 20.0;
+
+        if s.recent.is_empty() {
+            canvas.draw_text("Nothing yet. Ask for something above.", pad, y, w - pad * 2.0, 24.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        } else {
+            for (title, landed, dur, _age) in s.recent.iter().take(4) {
+                paint_step_glyph(canvas, pad + 8.0, y + 13.0, if *landed { StepStatus::Done } else { StepStatus::Failed }, 0.0, dark);
+                canvas.draw_text(title, pad + 24.0, y, w - pad * 2.0 - 76.0, 26.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text(&format_duration(*dur), w - pad - 48.0, y, 48.0, 26.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Right, AlignV::Center, false);
+                y += 26.0;
+            }
+        }
+
+        // Footer
+        let fy = h - 34.0;
+        canvas.fill_rect(0.0, fy, w, 1.0, palette::HAIRLINE.resolve(dark));
+        canvas.draw_text("History", pad, fy + 6.0, 52.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        ui.hits.push(pad, fy + 6.0, 52.0, 22.0, PopoverAction::OpenHistory);
+
+        canvas.draw_text("Settings", pad + 60.0, fy + 6.0, 58.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        ui.hits.push(pad + 60.0, fy + 6.0, 58.0, 22.0, PopoverAction::OpenSettings);
+
+        canvas.draw_text("Setup", pad + 126.0, fy + 6.0, 44.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        ui.hits.push(pad + 126.0, fy + 6.0, 44.0, 22.0, PopoverAction::OpenOnboarding);
+
+        canvas.draw_text("Quit", w - pad - 36.0, fy + 6.0, 36.0, 22.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Right, AlignV::Center, false);
+        ui.hits.push(w - pad - 36.0, fy + 6.0, 36.0, 22.0, PopoverAction::Quit);
+    });
+}
+
+pub fn pick_next_private_app(current: &str) -> String {
+    let apps = list_shareable_apps();
+    if apps.is_empty() {
+        return String::new();
+    }
+    if let Some(pos) = apps.iter().position(|a| a.exe_name.eq_ignore_ascii_case(current)) {
+        apps[(pos + 1) % apps.len()].exe_name.clone()
+    } else {
+        apps[0].exe_name.clone()
+    }
+}
+
+fn emit(ev: PopoverHostEvent) {
+    let mut cb = POP.with(|c| c.borrow_mut().as_mut().and_then(|u| u.on_event.take()));
+    if let Some(ref mut f) = cb {
+        f(ev);
+    }
+    POP.with(|c| {
+        if let Some(ref mut u) = *c.borrow_mut() {
+            u.on_event = cb;
+        }
+    });
+}
+
+unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_KEYDOWN && wparam.0 == VK_RETURN.0 as usize {
+        emit(PopoverHostEvent::Action(PopoverAction::SubmitAsk));
+        return LRESULT(0);
+    }
+    let orig = ORIG_EDIT_PROC.with(|c| *c.borrow());
+    let res = if let Some(p) = orig {
+        let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+            unsafe { std::mem::transmute(p) };
+        unsafe { proc(hwnd, msg, wparam, lparam) }
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    };
+    if msg == WM_PAINT && unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+        let (font, dark) = POP.with(|c| {
+            c.borrow()
+                .as_ref()
+                .map(|u| (u.edit_font, u.snapshot.dark))
+                .unwrap_or((HFONT::default(), false))
+        });
+        unsafe {
+            let hdc = GetDC(Some(hwnd));
+            if !hdc.is_invalid() {
+                let old = SelectObject(hdc, font.into());
+                let _ = SetBkMode(hdc, TRANSPARENT);
+                let _ = SetTextColor(hdc, rgba_to_colorref(palette::INK3.resolve(dark)));
+                let cue: Vec<u16> = "Ask Freefall to do something".encode_utf16().collect();
+                let _ = TextOutW(hdc, 2, 2, &cue);
+                let _ = SelectObject(hdc, old);
+                let _ = ReleaseDC(Some(hwnd), hdc);
+            }
+        }
+    }
+    res
+}
+
+extern "system" fn popover_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_CTLCOLOREDIT => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            POP.with(|c| {
+                let b = c.borrow();
+                let Some(ref u) = *b else {
+                    return LRESULT(0);
+                };
+                let dark = u.snapshot.dark;
+                let ink = palette::INK.resolve(dark);
+                let bg = palette::SURFACE_SUNKEN.resolve(dark);
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::SetTextColor(hdc, rgba_to_colorref(ink));
+                    let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, rgba_to_colorref(bg));
+                }
+                let brush = if dark { u.brush_dark } else { u.brush_light };
+                LRESULT(brush.0 as isize)
+            })
+        }
+        WM_CLOSE => {
+            POP.with(|c| {
+                if let Some(ref mut u) = *c.borrow_mut() {
+                    u.visible = false;
+                    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as usize;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if id == EDIT_ID && code == EN_CHANGE {
+                let text = POP.with(|c| {
+                    c.borrow().as_ref().map(|u| unsafe {
+                        let mut buf = [0u16; 1024];
+                        let n = GetWindowTextW(u.edit_hwnd, &mut buf);
+                        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+                    })
+                });
+                if let Some(t) = text {
+                    emit(PopoverHostEvent::DraftChanged(t));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let changed = POP.with(|c| {
+                let mut b = c.borrow_mut();
+                if let Some(ref mut u) = *b {
+                    let h = u.hits.hit(x, y);
+                    if h != u.hovered {
+                        u.hovered = h;
+                        return true;
+                    }
+                }
+                false
+            });
+            if changed {
+                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let hit = POP.with(|c| c.borrow().as_ref().and_then(|u| u.hits.hit(x, y)));
+            if let Some(act) = hit {
+                emit(PopoverHostEvent::Action(act));
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe {
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let w = (rc.right - rc.left).max(1);
+                let h = (rc.bottom - rc.top).max(1);
+                let _ = with_d2d(|ctx| {
+                    let surf = LayeredSurface::new(ctx, w, h)?;
+                    surf.paint_to_hdc(hdc, |canvas| paint_popover(canvas, w as f32, h as f32))
+                });
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            POP.with(|c| {
+                if let Some(u) = c.borrow_mut().take() {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), 1);
+                        let _ = DeleteObject(u.edit_font.into());
+                        let _ = DeleteObject(u.brush_light.into());
+                        let _ = DeleteObject(u.brush_dark.into());
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}

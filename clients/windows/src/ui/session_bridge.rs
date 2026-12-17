@@ -1,0 +1,970 @@
+//! Background session worker bridging the Windows GUI (`PostMessageW`) to
+//! `freefall serve` over WebSocket using real `win::backends` (`WinCapture`,
+//! `WinAx`, `WinInput`, `WinProbe`), `win::monitor`, and `draw` capabilities.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::backend::Backends;
+use freefall_client_core::draw::parse_draw_line;
+use freefall_client_core::lines::{self, Line};
+use freefall_client_core::media::{self, MediaKind};
+use freefall_client_core::plan::{self, Mapping};
+use freefall_client_core::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
+use freefall_client_core::protocol::brain::{
+    ClockReport, DrawEvent, InputTextAppend, LiveActivity, LiveStart, LiveState, LiveTranscript,
+    SafetyEvent,
+};
+use freefall_client_core::protocol::draw::{UI_CAPABILITIES, UiBrainEvent};
+use freefall_client_core::protocol::{
+    AxElements, AxResult, BrainEvent, ClientState, CommandResult, CommandResults, ConfirmReply,
+    FrameMeta, InputNack, Mode, NackScope, Point, SessionCreate, TaskUpdated, WireCommand, encode,
+    ev,
+};
+use freefall_client_core::safety::{self, Decision, InputArbiter};
+use freefall_client_core::transport::{Incoming, Transport, WsTransport, loopback_addr};
+use serde_json::json;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+use super::dpapi_keys::{KeyStore, base_url_env_name, validate_base_url};
+use super::state::CaptureScopeMode;
+
+pub const WM_BRIDGE_EVENT: u32 = WM_APP + 202;
+
+#[derive(Debug, Clone)]
+pub struct BridgeConfig {
+    pub brain_url: String,
+    pub mode: Mode,
+    pub scope_mode: CaptureScopeMode,
+    pub private_app: String,
+    pub drive_consent: bool,
+    pub confirm_risky: bool,
+    pub drawing_on: bool,
+    pub draw_visible: bool,
+    pub auto_start_brain: bool,
+    pub provider: String,
+    pub stt: String,
+    pub stt_language: String,
+    pub base_urls: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum UiToBridge {
+    Connect(BridgeConfig),
+    Disconnect,
+    Ask { text: String, replay: bool },
+    AudioPcm(Vec<u8>),
+    ConfirmReply { confirm_id: String, approved: bool },
+    Stop { scope: NackScope },
+    SetLive { on: bool, provider: String, speak: bool },
+    DrawFeedback(DrawEvent),
+    Shutdown,
+}
+
+#[derive(Debug, Clone)]
+pub enum BridgeToUi {
+    Status { status: String, detail: String },
+    SessionCreated { session: String, provider: String },
+    Label { label: String, detail: Option<String> },
+    Say(String),
+    TaskUpdated(TaskUpdated),
+    CommandDone { cmd_id: String, line: String, ok: bool, via: String },
+    ClockReport(ClockReport),
+    ConfirmRequest { confirm_id: String, cmd_id: Option<String>, summary: String, countdown_s: f64 },
+    SafetyStarted(SafetyEvent),
+    SafetyFinished(SafetyEvent),
+    DrawLine { line: String, mapping: Option<Mapping>, element_rect: Option<[f64; 4]> },
+    PointAt { x: f64, y: f64, label: String, mapping: Option<Mapping> },
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
+    VoiceAudio(Vec<u8>),
+    UserEscapeOnce,
+    UserEscapeTwice,
+    BrainNote(String),
+    Error(String),
+}
+
+pub struct BridgeHandle {
+    tx: Sender<UiToBridge>,
+    inbox: Arc<Mutex<VecDeque<BridgeToUi>>>,
+    _thread: std::thread::JoinHandle<()>,
+}
+
+impl BridgeHandle {
+    pub fn spawn(notify_hwnd: HWND) -> Self {
+        let (tx, rx) = channel();
+        let inbox = Arc::new(Mutex::new(VecDeque::new()));
+        let inbox2 = inbox.clone();
+        let hwnd_raw = notify_hwnd.0 as isize;
+        let thread = std::thread::Builder::new()
+            .name("freefall-bridge".into())
+            .spawn(move || {
+                worker_loop(rx, inbox2, hwnd_raw);
+            })
+            .expect("spawn bridge thread");
+        Self {
+            tx,
+            inbox,
+            _thread: thread,
+        }
+    }
+
+    pub fn send(&self, msg: UiToBridge) {
+        let _ = self.tx.send(msg);
+    }
+
+    pub fn drain(&self) -> Vec<BridgeToUi> {
+        let mut guard = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        guard.drain(..).collect()
+    }
+}
+
+fn push_ui(inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize, ev: BridgeToUi) {
+    if let Ok(mut guard) = inbox.lock() {
+        guard.push_back(ev);
+    }
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_BRIDGE_EVENT, WPARAM(0), LPARAM(0));
+    }
+}
+
+struct ManagedBrain {
+    child: Child,
+}
+
+impl Drop for ManagedBrain {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn find_python_for_brain() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(p) = crate::brain::bundled_python(&exe) {
+            return Some(p);
+        }
+        // Repo dev build: walk up looking for .venv\Scripts\python.exe or freefall\.venv\Scripts\python.exe
+        let mut dir = exe.parent().map(PathBuf::from);
+        while let Some(d) = dir {
+            for candidate in [
+                d.join(".venv").join("Scripts").join("python.exe"),
+                d.join("freefall").join(".venv").join("Scripts").join("python.exe"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            dir = d.parent().map(PathBuf::from);
+        }
+    }
+    if let Ok(venv) = std::env::var("VIRTUAL_ENV") {
+        let p = PathBuf::from(venv).join("Scripts").join("python.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut dir = Some(cwd);
+        while let Some(d) = dir {
+            for candidate in [
+                d.join(".venv").join("Scripts").join("python.exe"),
+                d.join("freefall").join(".venv").join("Scripts").join("python.exe"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            dir = d.parent().map(PathBuf::from);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = Command::new("where.exe")
+            .arg("python.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && out.status.success()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let p = PathBuf::from(line.trim());
+                if p.is_file()
+                    && !line.contains("WindowsApps")
+                    && Command::new(&p)
+                        .args(["-B", "-c", "import freefall"])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                        .is_ok_and(|r| r.status.success())
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+type BrainFingerprint = (String, String, String, String, BTreeMap<String, String>, bool, u64);
+
+fn brain_fingerprint(cfg: &BridgeConfig, ks: &KeyStore) -> BrainFingerprint {
+    (
+        cfg.brain_url.clone(),
+        cfg.provider.clone(),
+        cfg.stt.clone(),
+        cfg.stt_language.clone(),
+        cfg.base_urls.clone(),
+        cfg.auto_start_brain,
+        ks.raw_bytes_hash(),
+    )
+}
+
+fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize) -> Result<Option<ManagedBrain>, String> {
+    let addr: SocketAddr = loopback_addr(&cfg.brain_url)?;
+    if crate::brain::listening(addr) {
+        return Ok(None);
+    }
+    if !cfg.auto_start_brain {
+        return Err(format!("No brain listening at {}", cfg.brain_url));
+    }
+    let Some(python) = find_python_for_brain() else {
+        return Err("Cannot find bundled or .venv Python to start `freefall serve`.".into());
+    };
+    let mut cmd = Command::new(&python);
+    cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
+        .arg(addr.ip().to_string())
+        .arg("--port")
+        .arg(addr.port().to_string())
+        .env("FREEFALL_EXIT_WITH_APP", "1")
+        .env_remove("FREEFALL_OWNER_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if !cfg.provider.is_empty() {
+        cmd.arg("--provider").arg(&cfg.provider);
+    }
+    if !cfg.stt.is_empty() {
+        cmd.arg("--stt").arg(&cfg.stt);
+    }
+    if !cfg.stt_language.is_empty() {
+        cmd.arg("--stt-language").arg(&cfg.stt_language);
+    }
+    if cfg.stt.starts_with("groq:") && !cfg.base_urls.contains_key("groq") {
+        cmd.env("FREEFALL_GROQ_BASE_URL", "https://api.groq.com/openai/v1");
+    }
+    for (vendor, raw_url) in &cfg.base_urls {
+        let clean = validate_base_url(raw_url)?;
+        if !clean.is_empty() {
+            cmd.env(base_url_env_name(vendor), clean);
+        }
+    }
+    let injected = KeyStore::default_store().env_vars();
+    let app_key_names: Vec<String> = injected.iter().map(|(k, _)| k.clone()).collect();
+    if !app_key_names.is_empty() {
+        cmd.env("FREEFALL_APP_KEYS", app_key_names.join(","));
+    }
+    for (k, v) in injected {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start brain: {e}"))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!("brain exited early ({st})"));
+        }
+        if crate::brain::listening(addr) {
+            push_ui(inbox, hwnd_raw, BridgeToUi::BrainNote("Started local brain.".into()));
+            return Ok(Some(ManagedBrain { child }));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let _ = child.kill();
+    Err("brain did not listen within 20 s".into())
+}
+
+struct ActiveSession {
+    ws: WsTransport,
+    backends: Backends,
+    monitor: Option<crate::win::monitor::Monitor>,
+    scope: CaptureScope,
+    cfg: BridgeConfig,
+    guard: FrameGuard,
+    arbiter: InputArbiter,
+    session_id: Option<String>,
+    seq: u32,
+    ids: u64,
+    started: Instant,
+    frames: VecDeque<(u32, Mapping)>,
+    tables: VecDeque<(String, Vec<freefall_protocol::AxElement>)>,
+    last_table: Option<(Vec<freefall_protocol::AxElement>, [u32; 2])>,
+    table_serial: u32,
+    stopped: bool,
+    busy: bool,
+    live_on: bool,
+    last_capture: Instant,
+    last_state: Instant,
+}
+
+impl ActiveSession {
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    fn send_json(&mut self, kind: &str, data: &impl serde::Serialize) -> Result<(), String> {
+        self.ids += 1;
+        let text = encode(kind, self.session_id.as_deref(), self.now(), self.ids, data);
+        self.ws.send_text(text)
+    }
+
+    fn binding(&self) -> Option<TargetBinding> {
+        self.scope.binding()
+    }
+
+    fn connect(cfg: BridgeConfig) -> Result<Self, String> {
+        crate::win::init()?;
+        let target = if cfg.scope_mode == CaptureScopeMode::App && !cfg.private_app.is_empty() {
+            Some(crate::win::find_target(&cfg.private_app)?)
+        } else {
+            None
+        };
+        let scope = match target {
+            Some(binding) => {
+                let d = super::app_picker::list_displays().into_iter().next().map(|d| d.id).unwrap_or(1);
+                CaptureScope::Private {
+                    name: cfg.private_app.clone(),
+                    binding,
+                    display: d,
+                }
+            }
+            None => CaptureScope::FullScreen { display: 1 },
+        };
+        let backends = crate::win::backends(target, cfg.mode == Mode::Background)?;
+        let monitor = crate::win::monitor::Monitor::start().ok();
+        let ws = WsTransport::connect(&cfg.brain_url, Duration::from_secs(5))?;
+        let guard = FrameGuard::new(&scope);
+
+        let mut s = Self {
+            ws,
+            backends,
+            monitor,
+            scope,
+            cfg,
+            guard,
+            arbiter: InputArbiter::new(),
+            session_id: None,
+            seq: 0,
+            ids: 0,
+            started: Instant::now(),
+            frames: VecDeque::new(),
+            tables: VecDeque::new(),
+            last_table: None,
+            table_serial: 0,
+            stopped: false,
+            busy: false,
+            live_on: false,
+            last_capture: Instant::now() - Duration::from_secs(5),
+            last_state: Instant::now() - Duration::from_secs(5),
+        };
+        s.send_create()?;
+        Ok(s)
+    }
+
+    fn send_create(&mut self) -> Result<(), String> {
+        let mut modes = vec![Mode::DryRun, Mode::Guide];
+        if self.cfg.drive_consent {
+            modes.push(Mode::Drive);
+        }
+        if self.binding().is_some() {
+            modes.push(Mode::Background);
+        }
+        let target_app = match &self.scope {
+            CaptureScope::Private { name, .. } => Some(name.clone()),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        let mut caps: Vec<String> = UI_CAPABILITIES.iter().map(|s| s.to_string()).collect();
+        if target_app.is_none() {
+            caps.retain(|c| c != "ax.elements");
+        }
+        if !self.cfg.drawing_on {
+            caps.retain(|c| c != "draw" && c != "draw.visible");
+        } else if !self.cfg.draw_visible {
+            caps.retain(|c| c != "draw.visible");
+        }
+        let displays = self.backends.capture.displays();
+        let create = SessionCreate {
+            client: crate::CLIENT_NAME.to_string(),
+            displays,
+            modes,
+            mode: self.cfg.mode,
+            input_backend: if self.cfg.mode.posts_nothing() {
+                "dry-run".into()
+            } else {
+                self.backends.input.name().into()
+            },
+            target_app,
+            capabilities: caps,
+            drive_consent: Some(self.cfg.drive_consent),
+            platform: Some("windows".into()),
+        };
+        self.send_json(ev::SESSION_CREATE, &create)
+    }
+
+    fn capture_once(&mut self) -> Result<(), String> {
+        if self.stopped || self.guard.tripped().is_some() {
+            return Ok(());
+        }
+        self.backends.capture.refresh();
+        let display = self.scope.display();
+        let Some(bounds) = self.backends.capture.display_bounds(display) else {
+            return Ok(());
+        };
+        let windows = self.backends.capture.windows();
+        let Ok(plan) = privacy::plan_capture(&self.scope, bounds, &windows) else {
+            return Ok(());
+        };
+        let captured = self.now();
+        let Ok(frame) = self.backends.capture.grab(display, &plan) else {
+            return Ok(());
+        };
+        if !self.guard.allow(frame.owner, self.backends.probe.as_ref()) {
+            return Ok(());
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        let size = [frame.width, frame.height];
+        self.ws.send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+        let private = plan.keep.is_some();
+        let meta = FrameMeta {
+            seq,
+            width: frame.width,
+            height: frame.height,
+            display,
+            scale: frame.width as f64 / plan.region[2],
+            changed_rect: None,
+            region: private.then_some(plan.region),
+            windows: plan.windows,
+            captured: Some(captured),
+        };
+        self.send_json(ev::FRAME_META, &meta)?;
+        self.frames.push_back((
+            seq,
+            Mapping {
+                region: plan.region,
+                frame: size,
+            },
+        ));
+        while self.frames.len() > 16 {
+            self.frames.pop_front();
+        }
+        if let Some(target) = self.binding()
+            && let Ok(tree) = self.backends.ax.tree(target, plan.region, size)
+        {
+            let (elements, truncated) = privacy::element_table(&tree, target, size);
+            self.table_serial += 1;
+            let table = format!("t{}", self.table_serial);
+            self.tables.push_back((table.clone(), elements.clone()));
+            while self.tables.len() > 8 {
+                self.tables.pop_front();
+            }
+            self.last_table = Some((elements.clone(), size));
+            let _ = self.send_json(
+                ev::AX_ELEMENTS,
+                &AxElements {
+                    table,
+                    frame_seq: seq,
+                    frame: size,
+                    elements: Some(elements),
+                    truncated: truncated.then_some(true),
+                    unchanged: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn send_client_state(&mut self) {
+        let ptr = super::overlay::current_pointer();
+        let held = self.backends.input.held();
+        let front = match &self.scope {
+            CaptureScope::Private { name, binding, .. } => {
+                let windows = self.backends.capture.windows();
+                let top = windows.first().map(|w| w.owner.pid);
+                (top == Some(binding.pid)).then_some(name.clone())
+            }
+            CaptureScope::FullScreen { .. } => None,
+        };
+        let _ = self.send_json(
+            ev::CLIENT_STATE,
+            &ClientState {
+                held,
+                frontmost_app: front,
+                pointer: Point { x: ptr[0], y: ptr[1] },
+                drive_consent: Some(self.cfg.drive_consent),
+            },
+        );
+    }
+
+    fn poll_monitor(&mut self, inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize) {
+        let Some(ref mut mon) = self.monitor else {
+            return;
+        };
+        for ev in mon.drain() {
+            if let freefall_client_core::safety::UserEventKind::KeyDown { escape: true } = ev.kind
+                && ev.tag != freefall_client_core::safety::EVENT_TAG
+            {
+                push_ui(inbox, hwnd_raw, BridgeToUi::UserEscapeOnce);
+            }
+            match self.arbiter.observe(ev, self.busy) {
+                Decision::Ignore => {}
+                Decision::Interrupt => {
+                    let released = self.backends.input.let_go().unwrap_or_default();
+                    let _ = self.send_json(
+                        ev::INPUT_NACK,
+                        &InputNack {
+                            scope: NackScope::UserInput,
+                            cmd_ids: Vec::new(),
+                            released,
+                        },
+                    );
+                }
+                Decision::KillAll => {
+                    self.stopped = true;
+                    let released = self.backends.input.let_go().unwrap_or_default();
+                    let _ = self.send_json(
+                        ev::INPUT_NACK,
+                        &InputNack {
+                            scope: NackScope::Escape,
+                            cmd_ids: Vec::new(),
+                            released,
+                        },
+                    );
+                    push_ui(inbox, hwnd_raw, BridgeToUi::UserEscapeTwice);
+                }
+            }
+        }
+    }
+
+    fn run_command(&mut self, c: &WireCommand, inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize) -> CommandResult {
+        let at = self.now();
+        // 1. Check draw commands first
+        if let Ok(Some(dc)) = parse_draw_line(&c.line) {
+            if !self.cfg.drawing_on {
+                return CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at,
+                    error: Some("draw_paused".into()),
+                    observed: None,
+                };
+            }
+            let seq = c.frame_seq.or(c.seq);
+            let mapping = seq.and_then(|s| self.frames.iter().find(|(k, _)| *k == s).map(|(_, m)| *m));
+            let element_rect = c.element.as_ref().and_then(|er| {
+                self.tables
+                    .iter()
+                    .find(|(t, _)| *t == er.table)
+                    .and_then(|(_, els)| els.iter().find(|e| e.n == Some(er.n)))
+                    .map(|el| {
+                        if let Some(m) = mapping {
+                            let p0 = m.to_global(el.x, el.y).unwrap_or((el.x as f64, el.y as f64));
+                            let sx = m.region[2] / m.frame[0].max(1) as f64;
+                            let sy = m.region[3] / m.frame[1].max(1) as f64;
+                            [p0.0, p0.1, el.w as f64 * sx, el.h as f64 * sy]
+                        } else {
+                            [el.x as f64, el.y as f64, el.w as f64, el.h as f64]
+                        }
+                    })
+            });
+            let _ = dc;
+            push_ui(
+                inbox,
+                hwnd_raw,
+                BridgeToUi::DrawLine {
+                    line: c.line.clone(),
+                    mapping,
+                    element_rect,
+                },
+            );
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: true,
+                at,
+                error: None,
+                observed: Some(json!({ "via": "overlay" })),
+            };
+        }
+
+        // 2. Normal computer-use command
+        if self.stopped {
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: false,
+                at,
+                error: Some("stopped by the user".into()),
+                observed: None,
+            };
+        }
+        let line = match lines::parse(&c.line) {
+            Ok(l) => l,
+            Err(e) => {
+                return CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at,
+                    error: Some(format!("bad_command: {e}")),
+                    observed: None,
+                };
+            }
+        };
+        if let Line::NoInput { ref verb } = line {
+            if verb == "point" {
+                let seq = c.frame_seq.or(c.seq);
+                let mapping = seq.and_then(|s| self.frames.iter().find(|(k, _)| *k == s).map(|(_, m)| *m));
+                if let Some((px, py)) = parse_point_coords(&c.line) {
+                    push_ui(
+                        inbox,
+                        hwnd_raw,
+                        BridgeToUi::PointAt {
+                            x: px,
+                            y: py,
+                            label: String::new(),
+                            mapping,
+                        },
+                    );
+                }
+            }
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: true,
+                at,
+                error: None,
+                observed: Some(json!({ "via": "noop" })),
+            };
+        }
+        if let Line::Wait { ms } = line {
+            std::thread::sleep(Duration::from_millis(ms.min(10_000)));
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: true,
+                at: self.now(),
+                error: None,
+                observed: Some(json!({ "via": "noop" })),
+            };
+        }
+
+        let target = self.binding();
+        if let Err(e) = safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some()) {
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: false,
+                at,
+                error: Some(e),
+                observed: None,
+            };
+        }
+
+        if self.cfg.mode == Mode::DryRun {
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: true,
+                at,
+                error: None,
+                observed: Some(json!({ "via": "dry-run" })),
+            };
+        }
+
+        let seq = c.frame_seq.or(c.seq);
+        let Some(mapping) = seq.and_then(|s| self.frames.iter().find(|(k, _)| *k == s).map(|(_, m)| *m)) else {
+            return CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: false,
+                at,
+                error: Some("no_frame_mapping".into()),
+                observed: None,
+            };
+        };
+        let events = match plan::plan(&line, &mapping) {
+            Ok(ev) => ev,
+            Err(e) => {
+                return CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at,
+                    error: Some(e),
+                    observed: None,
+                };
+            }
+        };
+        match self.backends.input.post(&events, self.cfg.mode, target) {
+            Ok(via) => CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: true,
+                at: self.now(),
+                error: None,
+                observed: Some(json!({ "via": via })),
+            },
+            Err(e) => {
+                let _ = self.backends.input.let_go();
+                CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at: self.now(),
+                    error: Some(e),
+                    observed: None,
+                }
+            }
+        }
+    }
+}
+
+fn parse_point_coords(line: &str) -> Option<(f64, f64)> {
+    let mut parts = line.split_whitespace();
+    let _verb = parts.next()?;
+    let x: f64 = parts.next()?.trim_end_matches(',').parse().ok()?;
+    let y: f64 = parts.next()?.trim_end_matches(',').parse().ok()?;
+    Some((x, y))
+}
+
+fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize) {
+    let mut managed_brain: Option<ManagedBrain> = None;
+    let mut last_brain_fp: Option<BrainFingerprint> = None;
+    let mut active: Option<ActiveSession> = None;
+
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                UiToBridge::Shutdown => return,
+                UiToBridge::Disconnect => {
+                    active = None;
+                    push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "off".into(), detail: String::new() });
+                }
+                UiToBridge::Connect(cfg) => {
+                    active = None;
+                    push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "connecting".into(), detail: String::new() });
+                    let fp = brain_fingerprint(&cfg, &KeyStore::default_store());
+                    if let Some(ref mut mb) = managed_brain {
+                        let exited = mb.child.try_wait().ok().flatten().is_some();
+                        if exited || last_brain_fp.as_ref() != Some(&fp) {
+                            managed_brain = None;
+                            std::thread::sleep(Duration::from_millis(180));
+                        }
+                    }
+                    if managed_brain.is_none() {
+                        match ensure_brain_running(&cfg, &inbox, hwnd_raw) {
+                            Ok(mb) => {
+                                managed_brain = mb;
+                                last_brain_fp = Some(fp);
+                            }
+                            Err(e) => {
+                                last_brain_fp = None;
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "unreachable".into(), detail: e.clone() });
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::Error(e));
+                                continue;
+                            }
+                        }
+                    }
+                    match ActiveSession::connect(cfg) {
+                        Ok(s) => active = Some(s),
+                        Err(e) => {
+                            push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "unreachable".into(), detail: e.clone() });
+                            push_ui(&inbox, hwnd_raw, BridgeToUi::Error(e));
+                        }
+                    }
+                }
+                UiToBridge::Ask { text, replay } => {
+                    if let Some(ref mut s) = active {
+                        s.stopped = false;
+                        let _ = s.capture_once();
+                        let _ = s.send_json(
+                            ev::INPUT_TEXT_APPEND,
+                            &InputTextAppend {
+                                text,
+                                replay: replay.then_some(true),
+                                routine_only: None,
+                            },
+                        );
+                    } else {
+                        push_ui(&inbox, hwnd_raw, BridgeToUi::Error("Not connected to brain.".into()));
+                    }
+                }
+                UiToBridge::AudioPcm(pcm) => {
+                    if let Some(ref mut s) = active {
+                        let _ = s.capture_once();
+                        s.seq += 1;
+                        let seq = s.seq;
+                        let _ = s.ws.send_binary(media::encode(MediaKind::AudioIn, s.now(), seq, &pcm));
+                        let _ = s.send_json(ev::INPUT_AUDIO_END, &json!({}));
+                    }
+                }
+                UiToBridge::ConfirmReply { confirm_id, approved } => {
+                    if let Some(ref mut s) = active {
+                        let _ = s.send_json(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved });
+                    }
+                }
+                UiToBridge::Stop { scope } => {
+                    if let Some(ref mut s) = active {
+                        s.stopped = true;
+                        let released = s.backends.input.let_go().unwrap_or_default();
+                        let _ = s.send_json(
+                            ev::INPUT_NACK,
+                            &InputNack {
+                                scope,
+                                cmd_ids: Vec::new(),
+                                released,
+                            },
+                        );
+                    }
+                }
+                UiToBridge::SetLive { on, provider, speak } => {
+                    if let Some(ref mut s) = active {
+                        s.live_on = on;
+                        if on {
+                            let _ = s.send_json(
+                                ev::LIVE_START,
+                                &LiveStart {
+                                    provider: (!provider.is_empty()).then_some(provider),
+                                    speak: Some(speak),
+                                },
+                            );
+                        } else {
+                            let _ = s.send_json(ev::LIVE_STOP, &json!({}));
+                        }
+                    }
+                }
+                UiToBridge::DrawFeedback(ev_draw) => {
+                    if let Some(ref mut s) = active {
+                        let _ = s.send_json(ev::DRAW_EVENT, &ev_draw);
+                    }
+                }
+            }
+        }
+
+        if let Some(ref mut s) = active {
+            s.poll_monitor(&inbox, hwnd_raw);
+            if s.last_state.elapsed() >= Duration::from_millis(500) {
+                s.last_state = Instant::now();
+                s.send_client_state();
+            }
+            let cap_interval = if s.busy || s.live_on {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(2)
+            };
+            if s.last_capture.elapsed() >= cap_interval {
+                s.last_capture = Instant::now();
+                let _ = s.capture_once();
+            }
+
+            match s.ws.recv(Duration::from_millis(25)) {
+                Ok(None) => {}
+                Ok(Some(Incoming::Closed)) => {
+                    push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "off".into(), detail: "Brain closed session".into() });
+                    active = None;
+                }
+                Ok(Some(Incoming::Binary(bytes))) => {
+                    if let Ok((kind, _, _, payload)) = media::decode(&bytes)
+                        && kind == MediaKind::VoiceOut
+                    {
+                        push_ui(&inbox, hwnd_raw, BridgeToUi::VoiceAudio(payload.to_vec()));
+                    }
+                }
+                Ok(Some(Incoming::Text(text))) => {
+                    if let Ok(Some(ui_ev)) = UiBrainEvent::parse(&text) {
+                        match ui_ev {
+                            UiBrainEvent::SafetyStarted(ev) => push_ui(&inbox, hwnd_raw, BridgeToUi::SafetyStarted(ev)),
+                            UiBrainEvent::SafetyFinished(ev) => push_ui(&inbox, hwnd_raw, BridgeToUi::SafetyFinished(ev)),
+                            UiBrainEvent::ClockReport(cr) => push_ui(&inbox, hwnd_raw, BridgeToUi::ClockReport(cr)),
+                            UiBrainEvent::LiveState(ls) => {
+                                s.live_on = ls.on;
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::LiveState(ls));
+                            }
+                            UiBrainEvent::LiveTranscript(lt) => push_ui(&inbox, hwnd_raw, BridgeToUi::LiveTranscript(lt)),
+                            UiBrainEvent::LiveActivity(la) => push_ui(&inbox, hwnd_raw, BridgeToUi::LiveActivity(la)),
+                            UiBrainEvent::InkDraw(_) => {}
+                        }
+                        continue;
+                    }
+                    if let Ok(ev) = BrainEvent::parse(&text) {
+                        match ev {
+                            BrainEvent::SessionCreated(c) => {
+                                s.session_id = Some(c.session.clone());
+                                let _ = s.capture_once();
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "connected".into(), detail: String::new() });
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::SessionCreated {
+                                    session: c.session,
+                                    provider: c.provider.unwrap_or_default(),
+                                });
+                            }
+                            BrainEvent::Label(l) => {
+                                s.busy = matches!(l.label.as_str(), "Thinking" | "Working" | "Waiting for you");
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::Label { label: l.label, detail: l.detail });
+                            }
+                            BrainEvent::Say(say) => push_ui(&inbox, hwnd_raw, BridgeToUi::Say(say.text)),
+                            BrainEvent::Error(e) => push_ui(&inbox, hwnd_raw, BridgeToUi::Error(e.message)),
+                            BrainEvent::TaskUpdated(t) => push_ui(&inbox, hwnd_raw, BridgeToUi::TaskUpdated(t)),
+                            BrainEvent::ConfirmRequest(r) => {
+                                push_ui(&inbox, hwnd_raw, BridgeToUi::ConfirmRequest {
+                                    confirm_id: r.confirm_id,
+                                    cmd_id: r.cmd_id,
+                                    summary: r.summary,
+                                    countdown_s: r.countdown_s,
+                                });
+                            }
+                            BrainEvent::AxQuery(q) => {
+                                let (elements, frame) = match (s.binding(), s.frames.back().map(|(_, m)| *m)) {
+                                    (Some(target), Some(m)) => {
+                                        let tree: Vec<AxNode> = s.backends.ax.tree(target, m.region, m.frame).unwrap_or_default();
+                                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                                    }
+                                    _ => (Vec::new(), None),
+                                };
+                                let app = match &s.scope {
+                                    CaptureScope::Private { name, .. } => Some(name.clone()),
+                                    CaptureScope::FullScreen { .. } => None,
+                                };
+                                let _ = s.send_json(ev::AX_RESULT, &AxResult { query_id: q.query_id, app, elements, frame });
+                            }
+                            BrainEvent::Commands(batch) => {
+                                let mut results = Vec::with_capacity(batch.cmds.len());
+                                for cmd in batch.cmds {
+                                    let r = s.run_command(&cmd, &inbox, hwnd_raw);
+                                    let via = r.observed.as_ref().and_then(|o| o["via"].as_str()).unwrap_or("").to_string();
+                                    push_ui(&inbox, hwnd_raw, BridgeToUi::CommandDone {
+                                        cmd_id: cmd.cmd_id.clone(),
+                                        line: cmd.line.clone(),
+                                        ok: r.ok,
+                                        via,
+                                    });
+                                    results.push(r);
+                                }
+                                let _ = s.send_json(ev::COMMAND_RESULTS, &CommandResults { results });
+                            }
+                            BrainEvent::Other(_) => {}
+                        }
+                    }
+                }
+                Err(e) => {
+                    push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "unreachable".into(), detail: e.clone() });
+                    push_ui(&inbox, hwnd_raw, BridgeToUi::Error(e));
+                    active = None;
+                }
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}

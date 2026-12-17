@@ -7,54 +7,60 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20Native%20UI-0078D4?logo=windows" alt="Windows 10 and 11 Native UI">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/STT-Groq%20Whisper%20%7C%20Local-orange" alt="Groq Whisper and Local STT">
+  <img src="https://img.shields.io/badge/TTS-Edge%20Neural%20%7C%20Offline-10B981" alt="Free Neural Edge-TTS">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+<p align="center"><b>Open-source voice and screen computer-use agent for Windows 10/11 &amp; macOS. Talk, it clicks — the #1 free alternative to OpenAI Skydive.</b></p>
 
 <p align="center">
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+**Freefall** is a cross-platform **AI voice and screen automation agent** with full **1:1 Native Windows UI** (built in pure Rust with Direct2D, DirectWrite, System Tray, and DPAPI key encryption) and **Native macOS UI** (SwiftUI). It watches your display in real time, transcribes your voice with **Groq Whisper Large v3 Turbo / OpenAI / Local Whisper / Free Google STT**, speaks answers with **322+ free Edge-TTS neural voices**, and controls desktop apps in **Dry-run, Background, Drive, or Guide mode** using any model: OpenAI, Anthropic Claude, Google Gemini, OpenRouter, Groq, DeepSeek, Ollama, LM Studio, or any OpenAI-compatible endpoint.
+
+> Upstream macOS foundation by `walidboulanouar/freefall`, expanded in `virajverse/freefall` with the complete Native Windows 10/11 desktop UI, Groq Whisper Turbo STT, free Edge-TTS voice worker, corporate SSL trust store support, and 1-click GUI setup.
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+### Windows 10 / 11 (Native Rust UI + Whisper + Edge-TTS)
 
-<p>
-  <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
-</p>
+Prerequisites: **Windows 10/11 (x64)**, **Python 3.11+**, and **[Rust](https://rustup.rs/)** (MSVC toolchain with Windows SDK).
 
-<p align="center">
-  <sub>Special thanks to</sub><br>
-  <a href="https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-top">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/looot-banner-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/looot-banner-light.png">
-      <img src="assets/sponsors/looot-banner-light.png" width="640" alt="looot: Give your agent a wallet. 4,500+ APIs to spend it on. Start with $2 free.">
-    </picture>
-  </a><br>
-  <a href="https://github.com/loootai/looot">Star looot on GitHub</a>
-</p>
+```powershell
+git clone https://github.com/virajverse/freefall.git
+cd freefall
 
-One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
+# 1. Create Python brain environment + Edge-TTS + Free STT
+python -m venv .venv
+.\.venv\Scripts\pip install -e ".[dev]" edge-tts SpeechRecognition
 
-```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
+# 2. Build the zero-bloat Native Windows UI (uses short target dir for fast MSVC linking)
+cd clients
+$env:CARGO_TARGET_DIR = "C:\ft"
+cargo build --release -p freefall-windows --bin freefall-ui --offline
+cd ..
+
+# 3. Launch Freefall (System Tray + Onboarding + Command Box)
+start "" "C:\ft\release\freefall-ui.exe"
 ```
 
-Homebrew is not published yet. Use the one-line installer or the DMG above.
+Open **Settings → Voice & Shortcuts** or **Settings → Brain & Keys** right inside the app to configure Groq Whisper (`groq:whisper-large-v3-turbo`), OpenRouter/OpenAI/Gemini/Ollama keys (encrypted via **Windows DPAPI**), and click **▶ Test** to preview neural Hindi & English voices with zero terminal setup. See the full [Windows UI & Build Guide](docs/windows-ui.md).
 
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
+### macOS (Apple Silicon, macOS 14+)
+
+Use the [releases page](https://github.com/virajverse/freefall/releases) or build from source with Command Line Tools (`xcode-select --install`, no Xcode required) and Python 3.11+ or [uv](https://docs.astral.sh/uv/):
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
+git clone https://github.com/virajverse/freefall && cd freefall
 make app                      # Python brain in .venv + Freefall.app, one command
 open app/build/Freefall.app
 ```
+
+Note: macOS builds are ad-hoc signed ([see Intel Mac note](#intel-mac)). Linux support runs via headless/preview client (`clients/linux`).
 
 **First open of the DMG.** Freefall is not signed with an Apple Developer ID yet, so macOS blocks the first open:
 
@@ -109,8 +115,8 @@ flowchart LR
   </picture>
 </p>
 
-- **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
-- **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
+- **Native Windows 10/11 & macOS desktop apps.** On Windows: pure Rust (`Direct2D` + `DirectWrite` + `DWM` + System Tray) with no Electron bloat; on macOS: native SwiftUI. Both support push-to-talk (`Ctrl+Space` on Windows / `⌃Space` on Mac), floating Command Box (`Ctrl+Shift+Space`), live companion overlay, and four modes: **Dry-run**, **Background** (UI Automation / Accessibility without moving your mouse), **Drive**, and **Guide** (draws arrows, circles, steps, and callout cards without clicking). See [The Windows app](#the-windows-app-native-rust--direct2d) and [The macOS app](#the-macos-app).
+- **Whisper STT & Free Neural TTS (Multilingual / English / Hindi).** Built-in `groq:whisper-large-v3-turbo` (`GROQ_API_KEY`), OpenAI Transcribe, local `whisper.cpp`, Parakeet ONNX, and 0-key Google SpeechRecognition fallback — paired with **Edge-TTS (322+ free neural voices)**, Viraj Studio HTTP synthesis, and offline Windows SAPI fallback. Press `Esc` twice or hit Talk to interrupt immediately.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
@@ -204,6 +210,25 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. The headless client sends no microphone audio: Live sees the screen but does not hear you, so it is for tests and benchmarks, and its optional overlay never shows Listening. To talk to Live, use the app. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
+
+## The Windows app (Native Rust + Direct2D)
+
+Freefall includes a complete **Native Windows 10/11 client** inside `clients/windows/` built without Electron, WebView2, or heavy GUI frameworks — rendering hardware-accelerated **Direct2D + DirectWrite** surfaces, crisp DWM rounded frames, an animated **Drop** companion, and native Windows **DPAPI** security:
+
+- **System Tray & Floating Command Box (`freefall-ui.exe`):** Animated Drop tray icon showing Idle/Listening/Thinking/Working/Paused states, `360 px` floating Ask bar with mode selector (`Dry-run | Background | Drive | Guide`), Private single-app capture lock, Answer card (`Copy` / `Insert`), step-by-step live trace, and Push-to-Talk (`Ctrl+Space`) / Command Box (`Ctrl+Shift+Space`) global hotkeys.
+- **5-Step Onboarding Wizard & 7-Tab Settings Window:** Graphical configuration for General theme (System/Light/Dark), Modes & Safety, **Brain & Keys** (OpenRouter, OpenAI, Anthropic, Gemini, **Groq**, DeepSeek, Vercel AI, Ollama, Custom Base URL, and custom env vars encrypted in `%APPDATA%\Freefall\keys.dpapi`), **Privacy** (`Whole screen` vs `Private app`), **Drawings & Buddy**, **Voice & Shortcuts** (Groq Whisper presets, language pinning, Edge-TTS voice picker, 1-click dependency installer, live `▶ Test` button), and **Notes & Updates**.
+- **6-Clock Latency Profiler & Exportable History:** Inspect exact `see | send | think | act | app | check` timings per action and export sanitized transcripts or JSON logs from the History & Share dialogs.
+- **Windows-Native Speech Stack:** Automatic Windows CryptoAPI root certificate loading (`_http.py`) so cloud APIs work seamlessly behind home ISPs and corporate TLS proxies alike, paired with persistent `freefall.audio.tts --worker` MP3 playback over `winmm.dll`.
+
+```powershell
+# Run Windows client unit & UI tests offline (protocol + core + windows)
+cd clients
+$env:CARGO_TARGET_DIR = "C:\ft"
+cargo test -p freefall-protocol -p freefall-client-core -p freefall-windows --offline
+
+# Run built-in UI hardware diagnostic
+.\release\freefall-ui.exe --self-test
+```
 
 ## The macOS app
 
@@ -396,7 +421,7 @@ Measured from the end of speech to feedback, the first action and the first answ
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS; Windows and Linux in preview | macOS | macOS and Windows |
+| Platforms | Windows 10/11 (Native Rust UI) & macOS 14+ (SwiftUI); Linux preview | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -488,7 +513,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** **Windows 10/11** has full Native Direct2D UI support (`freefall-ui.exe` in `clients/windows`) alongside macOS 14+; see [docs/windows-ui.md](docs/windows-ui.md) and the [releases page](https://github.com/virajverse/freefall/releases). Linux runs via `clients/linux` / AppImage preview.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported in v0.2.0, and not tested. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 

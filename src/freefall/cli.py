@@ -1399,6 +1399,15 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    tts = sub.add_parser("tts", help="Viraj Edge-TTS neural voice synthesis and setup")
+    tts.add_argument("tts_action", nargs="?", default="status", choices=["status", "install", "voices", "speak", "worker"])
+    tts.add_argument("--text", default="")
+    tts.add_argument("--voice", default="en-US-ChristopherNeural")
+    tts.add_argument("--rate", default="+0%")
+    tts.add_argument("--engine", default="edge")
+    tts.add_argument("--server-url", default="http://127.0.0.1:5050")
+    tts.set_defaults(func=cmd_tts)
     return p
 
 
@@ -1693,6 +1702,35 @@ def cmd_speech_model(args):
         return 1
     print("ready", flush=True)
     return 0
+
+
+def cmd_tts(args):
+    from .audio import tts
+
+    argv = []
+    match args.tts_action:
+        case "status":
+            argv = ["--status"]
+        case "install":
+            argv = ["--install"]
+        case "voices":
+            argv = ["--list-voices"]
+        case "worker":
+            argv = ["--worker"]
+        case "speak":
+            argv = [
+                "--text",
+                args.text or "Freefall voice is ready.",
+                "--voice",
+                args.voice,
+                "--rate",
+                args.rate,
+                "--engine",
+                args.engine,
+                "--server-url",
+                args.server_url,
+            ]
+    return tts.main(argv)
 
 
 def cmd_mcp(args):

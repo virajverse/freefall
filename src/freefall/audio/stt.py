@@ -380,6 +380,49 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class GoogleFreeTranscription:
+    """Zero-key SpeechRecognition (Google Web Speech) fallback on 16 kHz mono PCM.
+
+    Requires the `SpeechRecognition` package (`pip install SpeechRecognition`).
+    Used as an optional 0-key push-to-talk backend alongside Groq Whisper.
+    """
+
+    def __init__(self, language: str = ""):
+        self.name = "google-free"
+        self.language = normalize_language(language)
+        self.last_ms = 0.0
+
+    @property
+    def key_missing(self) -> bool:
+        return False
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        import asyncio
+
+        try:
+            import speech_recognition as sr
+        except ImportError as exc:
+            raise RuntimeError("Install SpeechRecognition in .venv for zero-key Google STT.") from exc
+
+        from .sources import resample
+
+        pcm16 = resample(pcm, rate, LOCAL_RATE)
+        lang_tag = {"hi": "hi-IN", "en": "en-US", "": "en-US"}.get(self.language, self.language)
+
+        def _run() -> str:
+            r = sr.Recognizer()
+            audio = sr.AudioData(pcm16, LOCAL_RATE, 2)
+            try:
+                return r.recognize_google(audio, language=lang_tag).strip()
+            except sr.UnknownValueError:
+                return ""
+
+        t0 = time.perf_counter()
+        text = await asyncio.to_thread(_run)
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        return text
+
+
 class SpeechOff(RuntimeError):
     """Push to talk is off: the planner runs on this computer and no speech
     model was picked for it (public #1220, safety/egress.keep_local)."""
@@ -423,6 +466,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return FakeSTT(model)
     if vendor == "off":
         return OffSTT()
+    if vendor in {"google-free", "viraj"}:
+        return GoogleFreeTranscription(language)
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
