@@ -901,47 +901,76 @@ fn process_bridge_events() {
                 }
             }
             BridgeToUi::DrawLine { line, mapping, element_rect } => {
+                let mut speak_answer: Option<(String, String, String, String, String)> = None;
                 APP.with(|c| {
-                    if let Some(ref ctrl) = *c.borrow()
+                    if let Some(ref mut ctrl) = *c.borrow_mut()
                         && let Ok(Some(cmd)) = parse_draw_line(&line)
                     {
-                        let mut ost = ctrl.overlay.state.borrow_mut();
-                        let now = ost.now_s();
-                        match cmd {
-                            DrawCommand::Clear => ost.drawing.clear(false),
-                            DrawCommand::Draw(spec) => {
-                                if spec.shape == freefall_client_core::draw::DrawShape::Erase {
-                                    if let Some(ref id) = spec.id {
-                                        ost.drawing.erase_name(id);
-                                    } else if let Some(p) = place(&spec, mapping.as_ref(), element_rect, None) {
-                                        ost.drawing.erase_touching(p.rect);
+                        let mut answer_plain: Option<String> = None;
+                        {
+                            let mut ost = ctrl.overlay.state.borrow_mut();
+                            let now = ost.now_s();
+                            match cmd {
+                                DrawCommand::Clear => ost.drawing.clear(false),
+                                DrawCommand::Draw(spec) => {
+                                    if spec.shape == freefall_client_core::draw::DrawShape::Erase {
+                                        if let Some(ref id) = spec.id {
+                                            ost.drawing.erase_name(id);
+                                        } else if let Some(p) = place(&spec, mapping.as_ref(), element_rect, None) {
+                                            ost.drawing.erase_touching(p.rect);
+                                        }
+                                        return;
                                     }
-                                    return;
+                                    if spec.shape == freefall_client_core::draw::DrawShape::Answer
+                                        && let Some(ref raw) = spec.text
+                                    {
+                                        let plain = freefall_client_core::draw::AnswerBlock::plain(raw).trim().to_string();
+                                        if !plain.is_empty() {
+                                            answer_plain = Some(plain);
+                                        }
+                                    }
+                                    let bounds = ost.panels.first().map(|p| p.bounds);
+                                    let placed = place(&spec, mapping.as_ref(), element_rect, bounds).unwrap_or_else(|| {
+                                        let b = bounds.unwrap_or([0.0, 0.0, 1280.0, 800.0]);
+                                        freefall_client_core::draw_geometry::DrawPlacement::new(
+                                            [b[0] + b[2] - 400.0, b[1] + 60.0, 380.0, 120.0],
+                                            vec![],
+                                            Some([b[0] + b[2] - 400.0, b[1] + 60.0]),
+                                        )
+                                    });
+                                    let draw_t = if spec.shape.paced() {
+                                        polyline_duration(&placed.points, spec.speed.unwrap_or(700) as f64)
+                                    } else {
+                                        0.45
+                                    };
+                                    if spec.shape.is_ink() {
+                                        ost.buddy.trace(placed.points.clone(), draw_t, now);
+                                    }
+                                    let mut item = DrawItem::new(new_uuid(), spec, placed, now, draw_t);
+                                    item.on_element = element_rect.is_some();
+                                    let _ = ost.drawing.add(item, now);
                                 }
-                                let bounds = ost.panels.first().map(|p| p.bounds);
-                                let placed = place(&spec, mapping.as_ref(), element_rect, bounds).unwrap_or_else(|| {
-                                    let b = bounds.unwrap_or([0.0, 0.0, 1280.0, 800.0]);
-                                    freefall_client_core::draw_geometry::DrawPlacement::new(
-                                        [b[0] + b[2] - 400.0, b[1] + 60.0, 380.0, 120.0],
-                                        vec![],
-                                        Some([b[0] + b[2] - 400.0, b[1] + 60.0]),
-                                    )
-                                });
-                                let draw_t = if spec.shape.paced() {
-                                    polyline_duration(&placed.points, spec.speed.unwrap_or(700) as f64)
-                                } else {
-                                    0.45
-                                };
-                                if spec.shape.is_ink() {
-                                    ost.buddy.trace(placed.points.clone(), draw_t, now);
-                                }
-                                let mut item = DrawItem::new(new_uuid(), spec, placed, now, draw_t);
-                                item.on_element = element_rect.is_some();
-                                let _ = ost.drawing.add(item, now);
+                            }
+                        }
+                        if let Some(plain) = answer_plain {
+                            ctrl.last_spoken_task_run = ctrl.state.active_task().and_then(|t| t.run.clone());
+                            ctrl.state.answer = Some(plain.clone());
+                            ctrl.state.answer_is_problem = false;
+                            if ctrl.state.settings.voice_on && !ctrl.state.live {
+                                speak_answer = Some((
+                                    plain,
+                                    ctrl.state.settings.tts_engine.clone(),
+                                    ctrl.state.settings.tts_voice.clone(),
+                                    ctrl.state.settings.tts_rate.clone(),
+                                    ctrl.state.settings.tts_server_url.clone(),
+                                ));
                             }
                         }
                     }
                 });
+                if let Some((text, engine, voice, rate, url)) = speak_answer {
+                    tts_win::speak(&text, &engine, &voice, &rate, &url);
+                }
             }
             BridgeToUi::PointAt { x, y, label, mapping } => {
                 APP.with(|c| {
