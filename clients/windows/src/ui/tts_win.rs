@@ -273,8 +273,13 @@ fn worker_thread(rx: mpsc::Receiver<QueuedSpeak>) {
         } else {
             match synth_res {
                 Some(Ok((path, used_engine))) => {
-                    super::audio_win::play_audio_file(&path, &cancel);
-                    Ok(format!("Spoke via {used_engine} ({})", item.req.voice))
+                    match super::audio_win::play_audio_file(&path, &cancel) {
+                        Ok(()) => Ok(format!("Spoke via {used_engine} ({})", item.req.voice)),
+                        Err(mci_err) => match speak_sapi_direct(&item.req.text, &item.req.rate, &cancel) {
+                            Ok(()) => Ok(format!("Spoke via Windows Offline fallback ({mci_err})")),
+                            Err(sapi_err) => Err(format!("{mci_err}; {sapi_err}")),
+                        },
+                    }
                 }
                 Some(Err(py_err)) => {
                     // Direct offline SAPI safety net so Windows users still hear speech if Python/Edge fails.

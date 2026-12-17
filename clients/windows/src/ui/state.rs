@@ -163,6 +163,9 @@ impl TaskBook {
         if let Some(rec) = tasks.iter_mut().find(|r| r.run.as_deref() == Some(key.as_str())) {
             rec.state = t.state.clone();
             rec.title = t.title.clone();
+            if !t.notes.is_empty() {
+                rec.notes = t.notes.clone();
+            }
             if finished && rec.ended_unix.is_none() {
                 rec.ended_unix = Some(now);
             }
@@ -177,7 +180,7 @@ impl TaskBook {
                     started_unix: now,
                     ended_unix: finished.then_some(now),
                     mode: mode.as_str().to_string(),
-                    notes: Vec::new(),
+                    notes: t.notes.clone(),
                     steps: Vec::new(),
                 },
             );

@@ -45,6 +45,8 @@ fn task_book_and_settings_roundtrip() {
         task_id: serde_json::json!(1),
         state: "active".into(),
         title: "Open notepad".into(),
+        notes: vec![],
+        origin: None,
     };
     TaskBook::update(&mut tasks, &tu, Some("s1"), Mode::DryRun, 100.0);
     assert_eq!(tasks.len(), 1);

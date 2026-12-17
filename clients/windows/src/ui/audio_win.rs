@@ -181,6 +181,11 @@ pub fn play_pcm(pcm: &[u8]) {
     }
 }
 
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+};
+
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn mciSendStringW(
@@ -189,12 +194,56 @@ unsafe extern "system" {
         return_length: u32,
         hwnd_callback: *mut core::ffi::c_void,
     ) -> u32;
+    fn mciGetErrorStringW(error: u32, text: *mut u16, length: u32) -> i32;
 }
 
 fn mci_exec(cmd: &str) -> u32 {
     let mut wide: Vec<u16> = cmd.encode_utf16().collect();
     wide.push(0);
     unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) }
+}
+
+fn mci_error_text(rc: u32) -> String {
+    let mut buf = [0u16; 256];
+    let ok = unsafe { mciGetErrorStringW(rc, buf.as_mut_ptr(), buf.len() as u32) };
+    if ok == 0 {
+        return format!("MCI error {rc}");
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    if text.is_empty() {
+        format!("MCI error {rc}")
+    } else {
+        format!("MCI error {rc}: {text}")
+    }
+}
+
+struct ComStaGuard(bool);
+
+impl ComStaGuard {
+    fn enter() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // S_OK (0) or S_FALSE (1) both require a matching CoUninitialize.
+        Self(hr.0 == 0 || hr.0 == 1)
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn pump_sta_messages() {
+    let mut msg = MSG::default();
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
 }
 
 fn mci_status(cmd: &str) -> String {
@@ -216,13 +265,18 @@ fn mci_status(cmd: &str) -> String {
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
 }
 
-/// Play a `.mp3` or `.wav` audio file cleanly via Windows native MCI (`winmm`),
-/// stopping early if `cancel` flips true, then removing the temp file.
-pub fn play_audio_file(path: &std::path::Path, cancel: &AtomicBool) {
+/// Play a `.mp3` or `.wav` audio file cleanly via Windows native MCI (`winmm`) on an STA COM
+/// thread, stopping early if `cancel` flips true, then removing the temp file.
+pub fn play_audio_file(path: &std::path::Path, cancel: &AtomicBool) -> Result<(), String> {
     static NEXT_ALIAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    if !path.is_file() || !has_speaker() {
-        return;
+    if !path.is_file() {
+        return Err("TTS audio file was not created.".into());
     }
+    if !has_speaker() {
+        let _ = std::fs::remove_file(path);
+        return Err("No speaker output device found on this PC.".into());
+    }
+    let _sta = ComStaGuard::enter();
     let id = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
     let alias = format!("ff_tts_{id}");
     let quoted = path.to_string_lossy().replace('"', "");
@@ -231,21 +285,41 @@ pub fn play_audio_file(path: &std::path::Path, cancel: &AtomicBool) {
     } else {
         format!("open \"{quoted}\" type mpegvideo alias {alias}")
     };
-    if mci_exec(&open_cmd) != 0 {
+    let open_rc = mci_exec(&open_cmd);
+    if open_rc != 0 {
         let _ = std::fs::remove_file(path);
-        return;
+        return Err(mci_error_text(open_rc));
     }
-    if mci_exec(&format!("play {alias}")) == 0 {
+    let play_rc = mci_exec(&format!("play {alias}"));
+    if play_rc == 0 {
         let start = std::time::Instant::now();
         while !cancel.load(Ordering::Relaxed) && start.elapsed() < std::time::Duration::from_secs(90) {
+            pump_sta_messages();
             let mode = mci_status(&format!("status {alias} mode"));
             if mode.is_empty() || mode.eq_ignore_ascii_case("stopped") {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(35));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
     let _ = mci_exec(&format!("stop {alias}"));
     let _ = mci_exec(&format!("close {alias}"));
     let _ = std::fs::remove_file(path);
+    if play_rc != 0 {
+        Err(mci_error_text(play_rc))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_audio_file_rejects_missing_file() {
+        let cancel = AtomicBool::new(false);
+        let missing = std::env::temp_dir().join("freefall_nonexistent_audio_test_12345.mp3");
+        assert!(play_audio_file(&missing, &cancel).is_err());
+    }
 }

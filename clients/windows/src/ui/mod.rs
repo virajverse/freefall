@@ -79,6 +79,7 @@ struct UiController {
     tray: TrayIcon,
     bridge: BridgeHandle,
     mic: Option<MicRecorder>,
+    last_spoken_task_run: Option<String>,
 }
 
 thread_local! {
@@ -218,6 +219,7 @@ pub fn run_ui() -> i32 {
                 tray,
                 bridge,
                 mic: None,
+                last_spoken_task_run: None,
             });
         });
 
@@ -759,6 +761,10 @@ fn process_bridge_events() {
                 let mut speak_cfg: Option<(String, String, String, String)> = None;
                 APP.with(|c| {
                     if let Some(ref mut ctrl) = *c.borrow_mut() {
+                        ctrl.last_spoken_task_run = ctrl
+                            .state
+                            .active_task()
+                            .and_then(|t| t.run.clone());
                         ctrl.state.answer = Some(text.clone());
                         ctrl.state.answer_is_problem = false;
                         let mut ost = ctrl.overlay.state.borrow_mut();
@@ -779,11 +785,44 @@ fn process_bridge_events() {
                 }
             }
             BridgeToUi::TaskUpdated(t) => {
+                let mut speak_summary: Option<(String, String, String, String, String)> = None;
                 APP.with(|c| {
                     if let Some(ref mut ctrl) = *c.borrow_mut() {
                         ctrl.state.on_task_updated(&t);
+                        if t.state == "done" {
+                            let tid = match &t.task_id {
+                                serde_json::Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                            let run_key = state::TaskBook::run_key(ctrl.state.brain_session.as_deref(), &tid);
+                            let already_spoke = ctrl.last_spoken_task_run.as_deref() == Some(run_key.as_str());
+                            if already_spoke {
+                                ctrl.last_spoken_task_run = None;
+                            } else if let Some(summary) = t.notes.last().map(|s| s.trim()).filter(|s| {
+                                !s.is_empty() && !matches!(*s, "done" | "asked" | "stopped")
+                            }) {
+                                let text = summary.to_string();
+                                ctrl.state.answer = Some(text.clone());
+                                ctrl.state.answer_is_problem = false;
+                                let mut ost = ctrl.overlay.state.borrow_mut();
+                                let now = ost.now_s();
+                                ost.buddy.say(&text, now);
+                                if ctrl.state.settings.voice_on && !ctrl.state.live {
+                                    speak_summary = Some((
+                                        text,
+                                        ctrl.state.settings.tts_engine.clone(),
+                                        ctrl.state.settings.tts_voice.clone(),
+                                        ctrl.state.settings.tts_rate.clone(),
+                                        ctrl.state.settings.tts_server_url.clone(),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 });
+                if let Some((text, engine, voice, rate, url)) = speak_summary {
+                    tts_win::speak(&text, &engine, &voice, &rate, &url);
+                }
             }
             BridgeToUi::CommandDone { cmd_id, line, ok, via } => {
                 APP.with(|c| {

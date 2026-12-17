@@ -56,7 +56,7 @@ fn ui_brain_events_and_app_state_flow() {
     app.settings.capture_mode = CaptureScopeMode::App;
     assert!(app.set_mode(Mode::Background).is_ok());
 
-    let task_msg = r#"{"type":"task.updated","id":"e2","session":"s1","ts":1.5,"data":{"task_id":7,"state":"active","title":"Check UI"}}"#;
+    let task_msg = r#"{"type":"task.updated","id":"e2","session":"s1","ts":1.5,"data":{"task_id":7,"state":"active","title":"Check UI","notes":["started"],"origin":"user"}}"#;
     if let BrainEvent::TaskUpdated(t) = BrainEvent::parse(task_msg).unwrap() {
         app.on_task_updated(&t);
     } else {
@@ -64,6 +64,8 @@ fn ui_brain_events_and_app_state_flow() {
             task_id: serde_json::json!(7),
             state: "active".into(),
             title: "Check UI".into(),
+            notes: vec![],
+            origin: Some("user".into()),
         });
     }
     assert_eq!(app.active_task().unwrap().title, "Check UI");
