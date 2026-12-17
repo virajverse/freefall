@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::Backends;
+use freefall_client_core::backend::{AxAction, Backends};
 use freefall_client_core::draw::parse_draw_line;
 use freefall_client_core::lines::{self, Line};
 use freefall_client_core::media::{self, MediaKind};
@@ -22,7 +22,7 @@ use freefall_client_core::protocol::brain::{
 };
 use freefall_client_core::protocol::draw::{UI_CAPABILITIES, UiBrainEvent};
 use freefall_client_core::protocol::{
-    AxElements, AxResult, BrainEvent, ClientState, CommandResult, CommandResults, ConfirmReply,
+    AxElement, AxElements, AxResult, BrainEvent, ClientState, CommandResult, CommandResults, ConfirmReply,
     FrameMeta, InputNack, Mode, NackScope, Point, SessionCreate, TaskUpdated, WireCommand, encode,
     ev,
 };
@@ -666,6 +666,38 @@ impl ActiveSession {
             };
         }
 
+        if let Line::Open { target: ref open_target } = line {
+            if self.cfg.mode == Mode::Drive && !self.cfg.drive_consent {
+                return CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at,
+                    error: Some("drive_consent_required".into()),
+                    observed: None,
+                };
+            }
+            let effective_mode = match c.mode {
+                Some(Mode::Guide) => Mode::Guide,
+                _ => self.cfg.mode,
+            };
+            return match crate::open_target::runtime::execute_open(open_target, effective_mode, &self.scope) {
+                Ok(obs) => CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: true,
+                    at: self.now(),
+                    error: None,
+                    observed: Some(obs),
+                },
+                Err(e) => CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at: self.now(),
+                    error: Some(e),
+                    observed: None,
+                },
+            };
+        }
+
         let target = self.binding();
         if let Err(e) = safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some()) {
             return CommandResult {
@@ -674,6 +706,28 @@ impl ActiveSession {
                 at,
                 error: Some(e),
                 observed: None,
+            };
+        }
+
+        if matches!(
+            line,
+            Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
+        ) {
+            return match self.run_element(c, &line) {
+                Ok(obs) => CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: true,
+                    at: self.now(),
+                    error: None,
+                    observed: Some(obs),
+                },
+                Err(e) => CommandResult {
+                    cmd_id: c.cmd_id.clone(),
+                    ok: false,
+                    at: self.now(),
+                    error: Some(e),
+                    observed: None,
+                },
             };
         }
 
@@ -728,6 +782,72 @@ impl ActiveSession {
                 }
             }
         }
+    }
+
+    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<serde_json::Value, String> {
+        let target = self.binding().ok_or("no_target_app")?;
+        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        let n = match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
+            _ => unreachable!(),
+        };
+        if n != r.n {
+            return Err("bad_command: element id differs from the table reference".into());
+        }
+        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let tree: Vec<AxNode> = self.backends.ax.tree(target, m.region, m.frame)?;
+        let (now, _) = privacy::element_table(&tree, target, m.frame);
+        let same = |e: &AxElement| {
+            e.role == el.role
+                && (
+                    e.title.as_ref(),
+                    e.label.as_ref(),
+                    e.placeholder.as_ref(),
+                    e.id.as_ref(),
+                ) == (
+                    el.title.as_ref(),
+                    el.label.as_ref(),
+                    el.placeholder.as_ref(),
+                    el.id.as_ref(),
+                )
+                && (e.x - el.x).abs() <= 1
+                && (e.y - el.y).abs() <= 1
+                && (e.w - el.w).abs() <= 1
+                && (e.h - el.h).abs() <= 1
+        };
+        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let action = match line {
+            Line::PressElement { .. } => AxAction::Press,
+            Line::FocusElement { .. } => AxAction::Focus,
+            Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
+            _ => unreachable!(),
+        };
+        if current.enabled == Some(false) && action != AxAction::Focus {
+            return Err("element_disabled".into());
+        }
+        if self.cfg.mode == Mode::Background
+            && (matches!(action, AxAction::Focus)
+                || (matches!(action, AxAction::Press)
+                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
+        {
+            return Err(
+                "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
+                    .into(),
+            );
+        }
+        let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
+        if self.cfg.mode == Mode::DryRun {
+            let verb = match action {
+                AxAction::Press => "press",
+                AxAction::Focus => "focus",
+                AxAction::Insert(_) => "insert",
+            };
+            return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
+        }
+        let via = self.backends.ax.act(target, &current, &action)?;
+        Ok(json!({ "via": via, "element": read_back }))
     }
 }
 
