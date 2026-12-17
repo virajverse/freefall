@@ -332,13 +332,12 @@ pub fn toggle_popover_from_tray() {
 }
 
 pub fn clear_edit_text() {
-    POP.with(|c| {
-        if let Some(ref ui) = *c.borrow() {
-            unsafe {
-                let _ = SetWindowTextW(ui.edit_hwnd, w!(""));
-            }
+    let edit_hwnd = POP.with(|c| c.borrow().as_ref().map(|ui| ui.edit_hwnd));
+    if let Some(eh) = edit_hwnd {
+        unsafe {
+            let _ = SetWindowTextW(eh, w!(""));
         }
-    });
+    }
 }
 
 pub fn show_popover() {

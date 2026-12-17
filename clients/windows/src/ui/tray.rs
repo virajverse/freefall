@@ -83,7 +83,15 @@ impl TrayIcon {
         }
     }
 
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     pub fn show_menu(&self, busy: bool, popover_visible: bool) -> Option<TrayAction> {
+        Self::show_menu_for_hwnd(self.hwnd, busy, popover_visible)
+    }
+
+    pub fn show_menu_for_hwnd(hwnd: HWND, busy: bool, popover_visible: bool) -> Option<TrayAction> {
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             let toggle_lbl = if popover_visible {
@@ -106,9 +114,9 @@ impl TrayIcon {
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, None, self.hwnd, None);
-            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = SetForegroundWindow(hwnd);
+            let cmd = TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, None, hwnd, None);
+            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             match cmd.0 as usize {
                 x if x == TrayAction::TogglePopover as usize => Some(TrayAction::TogglePopover),

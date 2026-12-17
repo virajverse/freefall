@@ -306,15 +306,13 @@ fn make_bridge_config(st: &AppState) -> BridgeConfig {
 }
 
 fn sync_ui() {
-    APP.with(|c| {
+    let data = APP.with(|c| {
         let b = c.borrow();
-        let Some(ref ctrl) = *b else {
-            return;
-        };
-        set_active_theme_mode(ctrl.state.settings.theme_mode());
-        update_popover(PopoverSnapshot::from_state(&ctrl.state));
-        refresh_history(ctrl.state.tasks.clone());
-        refresh_onboarding(
+        let ctrl = (*b).as_ref()?;
+        let theme_mode = ctrl.state.settings.theme_mode();
+        let pop_snap = PopoverSnapshot::from_state(&ctrl.state);
+        let tasks = ctrl.state.tasks.clone();
+        let ob = (
             ctrl.state.settings.capture_mode,
             ctrl.state.settings.private_app.clone(),
             ctrl.state.settings.provider.clone(),
@@ -334,19 +332,27 @@ fn sync_ui() {
         } else {
             format!("Freefall — {}", disp.word())
         };
-        let mut ost = ctrl.overlay.state.borrow_mut();
-        ost.theme_mode = ctrl.state.settings.theme_mode();
-        ost.buddy.visible = ctrl.state.settings.show_buddy;
-        ost.buddy.follow_pointer = ctrl.state.settings.follow_cursor;
-        ost.buddy.speed = ctrl.state.settings.buddy_speed();
-        drop(ost);
+        {
+            let mut ost = ctrl.overlay.state.borrow_mut();
+            ost.theme_mode = theme_mode;
+            ost.buddy.visible = ctrl.state.settings.show_buddy;
+            ost.buddy.follow_pointer = ctrl.state.settings.follow_cursor;
+            ost.buddy.speed = ctrl.state.settings.buddy_speed();
+        }
         ctrl.overlay.set_visible_to_capture(ctrl.state.settings.let_model_see_freefall);
-        drop(b);
-        APP.with(|c2| {
-            if let Some(ref mut ctrl) = *c2.borrow_mut() {
-                ctrl.tray.update(disp, &tip);
-            }
-        });
+        Some((theme_mode, pop_snap, tasks, ob, disp, tip))
+    });
+    let Some((theme_mode, pop_snap, tasks, ob, disp, tip)) = data else {
+        return;
+    };
+    set_active_theme_mode(theme_mode);
+    update_popover(pop_snap);
+    refresh_history(tasks);
+    refresh_onboarding(ob.0, ob.1, ob.2, ob.3, ob.4, ob.5, ob.6, ob.7, ob.8, ob.9, ob.10);
+    APP.with(|c2| {
+        if let Some(ref mut ctrl) = *c2.borrow_mut() {
+            ctrl.tray.update(disp, &tip);
+        }
     });
 }
 
@@ -1027,16 +1033,10 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 toggle_popover_from_tray();
             } else if ev == WM_RBUTTONUP {
                 let pop_vis = is_popover_visible();
-                let (busy, act) = APP.with(|c| {
-                    let b = c.borrow();
-                    if let Some(ref ctrl) = *b {
-                        let busy = ctrl.state.label.busy();
-                        (busy, ctrl.tray.show_menu(busy, pop_vis))
-                    } else {
-                        (false, None)
-                    }
+                let menu_info = APP.with(|c| {
+                    c.borrow().as_ref().map(|ctrl| (ctrl.tray.hwnd(), ctrl.state.label.busy()))
                 });
-                let _ = busy;
+                let act = menu_info.and_then(|(thwnd, busy)| TrayIcon::show_menu_for_hwnd(thwnd, busy, pop_vis));
                 if let Some(a) = act {
                     match a {
                         TrayAction::TogglePopover => toggle_popover(),
