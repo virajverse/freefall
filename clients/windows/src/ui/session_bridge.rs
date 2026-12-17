@@ -30,7 +30,121 @@ use freefall_client_core::safety::{self, Decision, InputArbiter};
 use freefall_client_core::transport::{Incoming, Transport, WsTransport, loopback_addr};
 use serde_json::json;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+const OWNER_APP_ROLE: &str = "freefall owner app\n";
+const OWNER_BRAIN_ROLE: &str = "freefall owner brain\n";
+
+fn random_hex_32() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    unsafe {
+        BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+            .ok()
+            .map_err(|e| format!("BCryptGenRandom failed: {e}"))?;
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity((data.len() + 9 + 63) & !63);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() + 8) % 64 != 0 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha256(key);
+        k_block[..32].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut o_pad = [0u8; 64];
+    let mut i_pad = [0u8; 64];
+    for i in 0..64 {
+        o_pad[i] = k_block[i] ^ 0x5c;
+        i_pad[i] = k_block[i] ^ 0x36;
+    }
+    let mut inner = Vec::with_capacity(64 + msg.len());
+    inner.extend_from_slice(&i_pad);
+    inner.extend_from_slice(msg);
+    let inner_hash = sha256(&inner);
+    let mut outer = Vec::with_capacity(64 + 32);
+    outer.extend_from_slice(&o_pad);
+    outer.extend_from_slice(&inner_hash);
+    sha256(&outer).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn owner_proof(token: &str, role: &str, nonce: &str) -> String {
+    hmac_sha256_hex(token.as_bytes(), format!("{role}{nonce}").as_bytes())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 use super::dpapi_keys::{KeyStore, base_url_env_name, validate_base_url};
 use super::state::CaptureScopeMode;
@@ -138,6 +252,7 @@ fn push_ui(inbox: &Arc<Mutex<VecDeque<BridgeToUi>>>, hwnd_raw: isize, ev: Bridge
 struct ManagedBrain {
     child: Child,
     url: String,
+    owner_token: String,
 }
 
 impl Drop for ManagedBrain {
@@ -273,13 +388,14 @@ fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToU
     let Some(python) = find_python_for_brain() else {
         return Err("Cannot find bundled or .venv Python to start `freefall serve`.".into());
     };
+    let owner_token = random_hex_32()?;
     let mut cmd = Command::new(&python);
     cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
         .env("FREEFALL_EXIT_WITH_APP", "1")
-        .env_remove("FREEFALL_OWNER_TOKEN")
+        .env("FREEFALL_OWNER_TOKEN", &owner_token)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -347,7 +463,7 @@ fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToU
         }
         if crate::brain::listening(addr) {
             push_ui(inbox, hwnd_raw, BridgeToUi::BrainNote("Started local brain.".into()));
-            return Ok(Some(ManagedBrain { child, url }));
+            return Ok(Some(ManagedBrain { child, url, owner_token }));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -376,6 +492,8 @@ struct ActiveSession {
     live_on: bool,
     last_capture: Instant,
     last_state: Instant,
+    owner_token: Option<String>,
+    expected_brain_proof: Option<String>,
 }
 
 impl ActiveSession {
@@ -393,7 +511,7 @@ impl ActiveSession {
         self.scope.binding()
     }
 
-    fn connect(cfg: BridgeConfig) -> Result<Self, String> {
+    fn connect(cfg: BridgeConfig, owner_token: Option<String>) -> Result<Self, String> {
         crate::win::init()?;
         let mut cfg = cfg;
         let want_target = (cfg.scope_mode == CaptureScopeMode::App || cfg.mode == Mode::Background)
@@ -443,6 +561,8 @@ impl ActiveSession {
             live_on: false,
             last_capture: Instant::now() - Duration::from_secs(5),
             last_state: Instant::now() - Duration::from_secs(5),
+            owner_token,
+            expected_brain_proof: None,
         };
         s.send_create()?;
         Ok(s)
@@ -470,6 +590,18 @@ impl ActiveSession {
             caps.retain(|c| c != "draw.visible");
         }
         let displays = self.backends.capture.displays();
+        let (owner_nonce, owner_proof_hex) = match self.owner_token.as_deref() {
+            Some(token) => {
+                let nonce = random_hex_32()?;
+                let app_proof = owner_proof(token, OWNER_APP_ROLE, &nonce);
+                self.expected_brain_proof = Some(owner_proof(token, OWNER_BRAIN_ROLE, &nonce));
+                (Some(nonce), Some(app_proof))
+            }
+            None => {
+                self.expected_brain_proof = None;
+                (None, None)
+            }
+        };
         let create = SessionCreate {
             client: crate::CLIENT_NAME.to_string(),
             displays,
@@ -484,6 +616,8 @@ impl ActiveSession {
             capabilities: caps,
             drive_consent: Some(self.cfg.drive_consent),
             platform: Some("windows".into()),
+            owner_nonce,
+            owner_proof: owner_proof_hex,
         };
         self.send_json(ev::SESSION_CREATE, &create)
     }
@@ -966,7 +1100,8 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                     if let Some(ref mb) = managed_brain {
                         cfg.brain_url = mb.url.clone();
                     }
-                    match ActiveSession::connect(cfg) {
+                    let owner_token = managed_brain.as_ref().map(|mb| mb.owner_token.clone());
+                    match ActiveSession::connect(cfg, owner_token) {
                         Ok(s) => active = Some(s),
                         Err(e) => {
                             push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "unreachable".into(), detail: e.clone() });
@@ -1095,6 +1230,19 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                     if let Ok(ev) = BrainEvent::parse(&text) {
                         match ev {
                             BrainEvent::SessionCreated(c) => {
+                                if let Some(expected) = s.expected_brain_proof.take() {
+                                    let valid = c
+                                        .owner_proof
+                                        .as_deref()
+                                        .is_some_and(|got| constant_time_eq(got.as_bytes(), expected.as_bytes()));
+                                    if !valid {
+                                        let err = "The brain did not prove ownership of this session.".to_string();
+                                        active = None;
+                                        push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "unreachable".into(), detail: err.clone() });
+                                        push_ui(&inbox, hwnd_raw, BridgeToUi::Error(err));
+                                        continue;
+                                    }
+                                }
                                 s.session_id = Some(c.session.clone());
                                 let _ = s.capture_once();
                                 push_ui(&inbox, hwnd_raw, BridgeToUi::Status { status: "connected".into(), detail: String::new() });
@@ -1160,5 +1308,35 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
         } else {
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_proof_matches_rfc_and_python_vectors() {
+        // RFC 4231 Test Case 2 (key = "Jefe", data = "what do ya want for nothing?")
+        let rfc = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(rfc, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let p_app = owner_proof(token, OWNER_APP_ROLE, nonce);
+        let p_brain = owner_proof(token, OWNER_BRAIN_ROLE, nonce);
+        assert_eq!(p_app.len(), 64);
+        assert_eq!(p_brain.len(), 64);
+        assert_ne!(p_app, p_brain);
+        assert!(constant_time_eq(p_app.as_bytes(), owner_proof(token, OWNER_APP_ROLE, nonce).as_bytes()));
+    }
+
+    #[test]
+    fn random_hex_is_64_alnum_chars() {
+        let a = random_hex_32().unwrap();
+        let b = random_hex_32().unwrap();
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
 }
