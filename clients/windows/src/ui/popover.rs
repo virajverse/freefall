@@ -14,17 +14,17 @@ use freefall_protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, GetDC, HBRUSH, HFONT, InvalidateRect,
-    PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBRUSH, HFONT, InvalidateRect,
+    PAINTSTRUCT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, KillTimer, RegisterClassW, SW_HIDE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect, GetWindowTextW,
+    HMENU, KillTimer, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -434,9 +434,6 @@ fn paint_popover(canvas: &Canvas, w: f32, h: f32) {
             canvas.draw_text_custom("🎙", mx, my, 28.0, 28.0, 12.0, 600, false, palette::CANOPY.resolve(dark), AlignH::Center, AlignV::Center, false);
         }
         ui.hits.push(mx, my, 28.0, 28.0, PopoverAction::ToggleMic);
-        if s.draft.is_empty() {
-            canvas.draw_text("Ask Freefall to do something", pad + 40.0, y + 9.0, w - pad * 2.0 - 50.0, 22.0, TypeStyle::Body, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
-        }
         y += 46.0;
 
         // Talk shortcut hint
@@ -599,34 +596,13 @@ unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARA
         return LRESULT(0);
     }
     let orig = ORIG_EDIT_PROC.with(|c| *c.borrow());
-    let res = if let Some(p) = orig {
+    if let Some(p) = orig {
         let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
             unsafe { std::mem::transmute(p) };
         unsafe { proc(hwnd, msg, wparam, lparam) }
     } else {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-    };
-    if msg == WM_PAINT && unsafe { GetWindowTextLengthW(hwnd) } == 0 {
-        let (font, dark) = POP.with(|c| {
-            c.borrow()
-                .as_ref()
-                .map(|u| (u.edit_font, u.snapshot.dark))
-                .unwrap_or((HFONT::default(), false))
-        });
-        unsafe {
-            let hdc = GetDC(Some(hwnd));
-            if !hdc.is_invalid() {
-                let old = SelectObject(hdc, font.into());
-                let _ = SetBkMode(hdc, TRANSPARENT);
-                let _ = SetTextColor(hdc, rgba_to_colorref(palette::INK3.resolve(dark)));
-                let cue: Vec<u16> = "Ask Freefall to do something".encode_utf16().collect();
-                let _ = TextOutW(hdc, 2, 2, &cue);
-                let _ = SelectObject(hdc, old);
-                let _ = ReleaseDC(Some(hwnd), hdc);
-            }
-        }
     }
-    res
 }
 
 extern "system" fn popover_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
