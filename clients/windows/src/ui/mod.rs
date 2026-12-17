@@ -65,7 +65,7 @@ use self::popover::{
     toggle_popover_from_tray, update_popover,
 };
 use self::session_bridge::{BridgeConfig, BridgeHandle, BridgeToUi, UiToBridge, WM_BRIDGE_EVENT};
-use self::settings::{SettingsCallbacks, SettingsTab, open_settings_at};
+use self::settings::{SettingsCallbacks, SettingsTab, open_settings_at, refresh_settings};
 use self::state::{AppState, CaptureScopeMode, new_uuid, set_active_theme_mode};
 use self::tray::{TrayAction, TrayIcon, WM_TRAY};
 use self::view_state::ConnectionStatus;
@@ -340,14 +340,16 @@ fn sync_ui() {
             ost.buddy.speed = ctrl.state.settings.buddy_speed();
         }
         ctrl.overlay.set_visible_to_capture(ctrl.state.settings.let_model_see_freefall);
-        Some((theme_mode, pop_snap, tasks, ob, disp, tip))
+        let settings_snap = ctrl.state.settings.clone();
+        Some((theme_mode, pop_snap, tasks, ob, disp, tip, settings_snap))
     });
-    let Some((theme_mode, pop_snap, tasks, ob, disp, tip)) = data else {
+    let Some((theme_mode, pop_snap, tasks, ob, disp, tip, settings_snap)) = data else {
         return;
     };
     set_active_theme_mode(theme_mode);
     update_popover(pop_snap);
     refresh_history(tasks);
+    refresh_settings(&settings_snap);
     refresh_onboarding(ob.0, ob.1, ob.2, ob.3, ob.4, ob.5, ob.6, ob.7, ob.8, ob.9, ob.10);
     APP.with(|c2| {
         if let Some(ref mut ctrl) = *c2.borrow_mut() {

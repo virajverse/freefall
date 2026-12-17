@@ -336,11 +336,17 @@ impl ActiveSession {
 
     fn connect(cfg: BridgeConfig) -> Result<Self, String> {
         crate::win::init()?;
-        let target = if cfg.scope_mode == CaptureScopeMode::App && !cfg.private_app.is_empty() {
+        let mut cfg = cfg;
+        let want_target = (cfg.scope_mode == CaptureScopeMode::App || cfg.mode == Mode::Background)
+            && !cfg.private_app.is_empty();
+        let target = if want_target {
             Some(crate::win::find_target(&cfg.private_app)?)
         } else {
             None
         };
+        if cfg.mode == Mode::Background && target.is_none() {
+            cfg.mode = Mode::Guide;
+        }
         let scope = match target {
             Some(binding) => {
                 let d = super::app_picker::list_displays().into_iter().next().map(|d| d.id).unwrap_or(1);
@@ -528,7 +534,8 @@ impl ActiveSession {
             {
                 push_ui(inbox, hwnd_raw, BridgeToUi::UserEscapeOnce);
             }
-            match self.arbiter.observe(ev, self.busy) {
+            let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+            match self.arbiter.observe(ev, interrupts && self.busy) {
                 Decision::Ignore => {}
                 Decision::Interrupt => {
                     let released = self.backends.input.let_go().unwrap_or_default();
@@ -908,6 +915,7 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                 UiToBridge::Ask { text, replay } => {
                     if let Some(ref mut s) = active {
                         s.stopped = false;
+                        s.arbiter.kill.reset();
                         let _ = s.capture_once();
                         let _ = s.send_json(
                             ev::INPUT_TEXT_APPEND,
@@ -923,11 +931,15 @@ fn worker_loop(rx: Receiver<UiToBridge>, inbox: Arc<Mutex<VecDeque<BridgeToUi>>>
                 }
                 UiToBridge::AudioPcm(pcm) => {
                     if let Some(ref mut s) = active {
+                        s.stopped = false;
+                        s.arbiter.kill.reset();
                         let _ = s.capture_once();
                         s.seq += 1;
                         let seq = s.seq;
                         let _ = s.ws.send_binary(media::encode(MediaKind::AudioIn, s.now(), seq, &pcm));
                         let _ = s.send_json(ev::INPUT_AUDIO_END, &json!({}));
+                    } else {
+                        push_ui(&inbox, hwnd_raw, BridgeToUi::Error("Not connected to brain.".into()));
                     }
                 }
                 UiToBridge::ConfirmReply { confirm_id, approved } => {

@@ -196,13 +196,20 @@ extern "system" fn share_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             let hit = SHARE.with(|c| c.borrow().as_ref().and_then(|s| s.hits.hit(x, y)));
             match hit {
                 Some(ShareHit::CopyTranscript) => {
-                    SHARE.with(|c| {
-                        if let Some(ref mut s) = *c.borrow_mut() {
-                            let t = s.transcript.clone();
-                            (s.on_copy)(&t);
+                    let payload = SHARE.with(|c| {
+                        c.borrow_mut().as_mut().map(|s| {
                             s.note = "Copied transcript to clipboard.".into();
-                        }
+                            (s.transcript.clone(), std::mem::replace(&mut s.on_copy, Box::new(|_| {})))
+                        })
                     });
+                    if let Some((t, mut cb)) = payload {
+                        cb(&t);
+                        SHARE.with(|c| {
+                            if let Some(ref mut s) = *c.borrow_mut() {
+                                s.on_copy = cb;
+                            }
+                        });
+                    }
                     unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
                 }
                 Some(ShareHit::ExportJson) => {

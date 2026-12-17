@@ -333,6 +333,22 @@ pub fn open_settings(settings: Settings, cb: SettingsCallbacks) {
     open_settings_at(settings, None, cb);
 }
 
+pub fn refresh_settings(settings: &Settings) {
+    let hwnd_opt = SET.with(|c| {
+        if let Some(ref mut st) = *c.borrow_mut() {
+            st.settings = settings.clone();
+            Some(st.hwnd)
+        } else {
+            None
+        }
+    });
+    if let Some(hwnd) = hwnd_opt {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
 pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb: SettingsCallbacks) {
     let mut cb_opt = Some(cb);
     let existing = SET.with(|c| {
