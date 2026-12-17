@@ -1,8 +1,8 @@
-"""Freefall Neural Text-to-Speech backend (Viraj Edge-TTS + Viraj Server + Windows SAPI).
+"""Freefall Neural Text-to-Speech backend (Edge-TTS + Local HTTP Server + Windows SAPI).
 
 Zero API key required for Microsoft Edge Neural voices (`edge-tts`, 322+ voices
 including English & Hindi/Hinglish), plus offline Windows SAPI fallback and
-optional local Viraj Studio server (`http://127.0.0.1:5050`) support.
+optional local TTS HTTP server (`http://127.0.0.1:5050`) support.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ CURATED_VOICES: list[tuple[str, str]] = [
 
 
 def clean_text_for_speech(text: str) -> str:
-    """Normalize markdown/Unicode smart quotes into clean speakable text (ported from Viraj server.js)."""
+    """Normalize markdown/Unicode smart quotes into clean speakable text."""
     t = text or ""
     t = re.sub(r"```[\s\S]*?```", " code snippet ", t)
     t = re.sub(r"`([^`]+)`", r"\1", t)
@@ -108,7 +108,7 @@ async def synthesize_edge_mp3(text: str, voice: str, rate: str, pitch: str, out_
     await comm.save(str(out_path))
 
 
-def synthesize_viraj_server_mp3(text: str, voice: str, rate: str, pitch: str, server_url: str, out_path: Path) -> None:
+def synthesize_local_server_mp3(text: str, voice: str, rate: str, pitch: str, server_url: str, out_path: Path) -> None:
     import httpx
 
     base = (server_url or DEFAULT_SERVER_URL).rstrip("/")
@@ -177,11 +177,11 @@ async def synthesize_one(req: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(synthesize_sapi_wav, text, _rate_to_pct(rate), wav_path)
             return {"id": req.get("id"), "ok": True, "path": str(wav_path), "engine": "system"}
 
-        if engine == "viraj-server":
+        if engine in {"local-server", "viraj-server"}:
             mp3_path = out_dir / f"{stem}.mp3"
             try:
-                await asyncio.to_thread(synthesize_viraj_server_mp3, text, voice, rate, pitch, server_url, mp3_path)
-                return {"id": req.get("id"), "ok": True, "path": str(mp3_path), "engine": "viraj-server"}
+                await asyncio.to_thread(synthesize_local_server_mp3, text, voice, rate, pitch, server_url, mp3_path)
+                return {"id": req.get("id"), "ok": True, "path": str(mp3_path), "engine": engine}
             except Exception:
                 pass  # Fall through cleanly to built-in Edge-TTS / SAPI
 
@@ -237,7 +237,7 @@ async def worker_loop() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Freefall Viraj Edge-TTS worker and utilities")
+    p = argparse.ArgumentParser(description="Freefall Edge-TTS worker and utilities")
     p.add_argument("--status", action="store_true")
     p.add_argument("--install", action="store_true")
     p.add_argument("--list-voices", action="store_true")
@@ -246,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--voice", default=DEFAULT_VOICE)
     p.add_argument("--rate", default="+0%")
     p.add_argument("--pitch", default="+0Hz")
-    p.add_argument("--engine", default="edge", choices=["edge", "viraj-server", "system"])
+    p.add_argument("--engine", default="edge", choices=["edge", "local-server", "viraj-server", "system"])
     p.add_argument("--server-url", default=DEFAULT_SERVER_URL)
     args = p.parse_args(argv)
 

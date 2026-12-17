@@ -322,7 +322,7 @@ pub struct Settings {
     pub update_daily: bool,
     pub voice_on: bool,
     #[serde(default = "default_tts_engine")]
-    pub tts_engine: String, // edge | viraj-server | system
+    pub tts_engine: String, // edge | local-server | system
     #[serde(default = "default_tts_voice")]
     pub tts_voice: String,
     #[serde(default = "default_tts_rate")]

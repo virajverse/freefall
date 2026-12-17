@@ -479,7 +479,7 @@ fn sync_child_controls(st: &SettingsUi) {
     let is_voice = st.tab == SettingsTab::VoiceShortcuts;
     let is_notes = st.tab == SettingsTab::NotesUpdates;
     let show_custom_env = is_brain && st.selected_vendor == CUSTOM_VENDOR_ID;
-    let show_tts_url = is_voice && st.settings.tts_engine == "viraj-server";
+    let show_tts_url = is_voice && matches!(st.settings.tts_engine.as_str(), "local-server" | "viraj-server");
 
     unsafe {
         let move_edit = |eh: HWND, ex: i32, ey: i32, ew: i32, eh_px: i32, vis: bool| {
@@ -893,13 +893,13 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                     canvas.draw_text(stt_hint, x + 318.0, 212.0, rw - 334.0, 28.0, TypeStyle::Caption, stt_col, AlignH::Right, AlignV::Center, false);
                 }
 
-                // Card 2: Spoken Replies & Viraj Neural TTS (y = 270..514 or 550)
+                // Card 2: Spoken Replies & Edge Neural TTS (y = 270..514 or 550)
                 let c2y = 270.0;
-                let has_srv = st.settings.tts_engine == "viraj-server";
+                let has_srv = matches!(st.settings.tts_engine.as_str(), "local-server" | "viraj-server");
                 let c2h = if has_srv { 276.0 } else { 238.0 };
                 canvas.fill_round_rect(x, c2y, rw, c2h, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark).with_alpha(0.65));
                 canvas.stroke_round_rect(x, c2y, rw, c2h, radius::CARD, palette::HAIRLINE.resolve(dark), 0.75);
-                canvas.draw_text("Spoken Replies (Viraj Neural TTS)", x + 16.0, c2y + 10.0, 280.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text("Spoken Replies (Neural TTS)", x + 16.0, c2y + 10.0, 280.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
 
                 let tts_setup_lbl = if st.tts_status.edge_tts { "Edge-TTS Ready" } else { "Setup Edge-TTS" };
                 paint_secondary_button(canvas, x + rw - 188.0, c2y + 9.0, 128.0, 24.0, tts_setup_lbl, st.hovered == Some(SetHit::SetupTts), dark);
@@ -908,15 +908,19 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 st.hits.push(sw[0], sw[1], sw[2], sw[3], SetHit::ToggleVoiceOn);
 
                 canvas.draw_text("Engine", x + 16.0, 314.0, 66.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-                let eng_ids = ["edge", "viraj-server", "system"];
-                let eng_idx = eng_ids.iter().position(|e| *e == st.settings.tts_engine).or(Some(0));
+                let eng_ids = ["edge", "local-server", "system"];
+                let eng_idx = if matches!(st.settings.tts_engine.as_str(), "local-server" | "viraj-server") {
+                    Some(1)
+                } else {
+                    eng_ids.iter().position(|e| *e == st.settings.tts_engine).or(Some(0))
+                };
                 paint_segmented_track(
                     canvas,
                     x + 84.0,
                     314.0,
                     rw - 100.0,
                     28.0,
-                    &["Viraj Edge-TTS (Free)", "Viraj Studio (:5050)", "Windows Offline"],
+                    &["Edge-TTS (Free)", "Local Server (:5050)", "Windows Offline"],
                     eng_idx,
                     dark,
                     &mut st.hits,
@@ -1425,7 +1429,7 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             let url = read_edit_string(s.tts_url_edit);
                             if url.starts_with("http://") || url.starts_with("https://") {
                                 s.settings.tts_server_url = url.clone();
-                                s.speech_note = format!("Viraj Studio URL: {url}");
+                                s.speech_note = format!("Local TTS server URL: {url}");
                             } else {
                                 s.speech_note = "Server URL must start with http:// or https://".into();
                                 notify = false;
@@ -1449,7 +1453,7 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             let sample = if voice.starts_with("hi-") {
                                 "Namaste! Main Freefall hoon, aapki aawaz aur kaam dono ke liye taiyaar."
                             } else {
-                                "Hello from Freefall! Whisper transcription and Viraj neural voices are active."
+                                "Hello from Freefall! Whisper transcription and Edge neural voices are active."
                             };
                             test_speak(sample, &engine, &voice, &rate, &url, move |res| {
                                 let msg = match res {

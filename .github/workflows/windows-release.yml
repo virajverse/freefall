@@ -190,7 +190,7 @@ jobs:
             - Ready out of the box with `groq:whisper-large-v3-turbo`, plus **OpenAI Transcribe**, **Local Whisper (`whisper.cpp`)**, **On-device Parakeet ONNX**, and zero-key **Free Google STT** (`SpeechRecognition`).
             - Select **Auto**, **English**, or **Hindi / Mix** right from **Settings → Voice & Shortcuts**.
           - **Free Edge-TTS Neural Voices + Instant Barge-In**
-            - Supports **Viraj Edge-TTS** (322+ voices including `en-US-ChristopherNeural`, `en-IN-PrabhatNeural`, `en-IN-NeerjaNeural`, `hi-IN-MadhurNeural`, `hi-IN-SwaraNeural`), optional local TTS HTTP server, and offline **Windows SAPI** fallback.
+            - Supports **Edge-TTS** (322+ free neural voices including `en-US-ChristopherNeural`, `en-IN-PrabhatNeural`, `en-IN-NeerjaNeural`, `hi-IN-MadhurNeural`, `hi-IN-SwaraNeural`), optional local TTS HTTP server, and offline **Windows SAPI** fallback.
             - Press `Ctrl+Space` or `Esc` twice to interrupt playback immediately.
           - **Security & Corporate Network Support**
             - All API keys are encrypted locally using **Windows DPAPI** (`%APPDATA%\Freefall\keys.dpapi`) and never touch disk in plaintext.

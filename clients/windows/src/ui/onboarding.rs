@@ -512,7 +512,7 @@ extern "system" fn ob_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             }
                             ObHit::TestVoice => {
                                 super::tts_win::test_speak(
-                                    "Hello from Freefall! Whisper speech-to-text and Viraj neural voices are ready.",
+                                    "Hello from Freefall! Whisper speech-to-text and Edge neural voices are ready.",
                                     &st.tts_engine,
                                     &st.tts_voice,
                                     &st.tts_rate,

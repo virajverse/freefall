@@ -1,4 +1,4 @@
-//! Onboarding step: Microphone check, Whisper STT & Viraj Edge-TTS summary + shortcut preview.
+//! Onboarding step: Microphone check, Whisper STT & Edge-TTS summary + shortcut preview.
 //!
 //! 1:1 port of `app/Sources/FreefallApp/OnboardingVoiceStep.swift` with native STT/TTS controls.
 
@@ -76,14 +76,14 @@ pub fn paint_voice_step<A: Clone>(
         false,
     );
 
-    // Card 2: Spoken replies (Viraj Edge-TTS)
+    // Card 2: Spoken replies (Edge Neural TTS)
     let y2 = y + 84.0;
     canvas.fill_round_rect(x, y2, w, 72.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
-    canvas.draw_text("Spoken replies (Viraj Neural TTS)", x + 14.0, y2 + 8.0, 320.0, 18.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text("Spoken replies (Neural TTS)", x + 14.0, y2 + 8.0, 320.0, 18.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
     let engine_label = match v.tts_engine {
-        "viraj-server" => "Viraj Studio (:5050)",
+        "local-server" | "viraj-server" => "Local Server (:5050)",
         "system" => "Windows Offline",
-        _ => "Viraj Edge-TTS (Free)",
+        _ => "Edge-TTS (Free)",
     };
     canvas.draw_text(
         &format!("{engine_label} • Voice: {}", v.tts_voice),

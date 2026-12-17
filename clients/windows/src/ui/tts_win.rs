@@ -1,6 +1,6 @@
 //! Native Windows TTS playback controller for Freefall.
 //!
-//! Primary neural voices come from Viraj's Edge-TTS integration (`freefall.audio.tts --worker`)
+//! Primary neural voices come from the Edge-TTS integration (`freefall.audio.tts --worker`)
 //! and play back natively via `winmm.dll` (`audio_win::play_audio_file`) with instant
 //! barge-in cancellation on `Escape` or starting push-to-talk.
 
@@ -377,8 +377,8 @@ pub fn tts_status() -> TtsStatus {
     let edge_tts = v.get("edge_tts").and_then(|b| b.as_bool()).unwrap_or(false);
     let speech_recognition = v.get("speech_recognition").and_then(|b| b.as_bool()).unwrap_or(false);
     let detail = match (edge_tts, speech_recognition) {
-        (true, true) => "Viraj Edge-TTS + Free STT ready".into(),
-        (true, false) => "Viraj Edge-TTS ready".into(),
+        (true, true) => "Edge-TTS + Free STT ready".into(),
+        (true, false) => "Edge-TTS ready".into(),
         (false, _) => "Click Setup Edge-TTS to install neural voices".into(),
     };
     TtsStatus {

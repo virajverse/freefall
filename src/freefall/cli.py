@@ -1404,7 +1404,7 @@ def build_parser() -> argparse.ArgumentParser:
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
 
-    tts = sub.add_parser("tts", help="Viraj Edge-TTS neural voice synthesis and setup")
+    tts = sub.add_parser("tts", help="Edge-TTS neural voice synthesis and setup")
     tts.add_argument("tts_action", nargs="?", default="status", choices=["status", "install", "voices", "speak", "worker"])
     tts.add_argument("--text", default="")
     tts.add_argument("--voice", default="en-US-ChristopherNeural")
