@@ -36,6 +36,7 @@ pub mod updater;
 pub mod view_state;
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::buddy::BuddyState;
 use freefall_client_core::draw::{DrawCommand, DrawItem, parse_draw_line};
@@ -46,9 +47,9 @@ use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenC
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
-    GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, KillTimer, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 use windows::core::w;
 
@@ -56,7 +57,9 @@ use self::audio_win::{MicRecorder, play_pcm};
 use self::consent::{show_confirm_modal, show_drive_consent};
 use self::demo_stage::show_demo_window;
 use self::history::{HistoryCallbacks, open_history, refresh_history};
-use self::hotkeys::{HOTKEY_OPEN_ID, HOTKEY_TALK_ID, register_global, unregister_global};
+use self::hotkeys::{
+    HOTKEY_OPEN_ID, HOTKEY_TALK_ID, is_hotkey_held, register_global, unregister_global,
+};
 use self::onboarding::{OnboardingCallbacks, open_onboarding, refresh_onboarding};
 use self::overlay::OverlayManager;
 use self::popover::{
@@ -71,6 +74,7 @@ use self::tray::{TrayAction, TrayIcon, WM_TRAY};
 use self::view_state::ConnectionStatus;
 
 const WM_REOPEN: u32 = WM_APP + 102;
+const TIMER_TALK_HOLD_ID: usize = 9001;
 
 struct UiController {
     msg_hwnd: HWND,
@@ -80,6 +84,7 @@ struct UiController {
     bridge: BridgeHandle,
     mic: Option<MicRecorder>,
     last_spoken_task_run: Option<String>,
+    talk_started_at: Option<Instant>,
 }
 
 thread_local! {
@@ -220,6 +225,7 @@ pub fn run_ui() -> i32 {
                 bridge,
                 mic: None,
                 last_spoken_task_run: None,
+                talk_started_at: None,
             });
         });
 
@@ -381,9 +387,16 @@ fn toggle_mic() {
             return;
         };
         if let Some(mic) = ctrl.mic.take() {
+            ctrl.talk_started_at = None;
+            unsafe {
+                let _ = KillTimer(Some(ctrl.msg_hwnd), TIMER_TALK_HOLD_ID);
+            }
             let pcm = mic.stop();
             ctrl.state.listening = false;
             if !pcm.is_empty() {
+                let mut ost = ctrl.overlay.state.borrow_mut();
+                let now = ost.now_s();
+                ost.buddy.set_state(BuddyState::Thinking, Some("Thinking…".into()), now);
                 ctrl.bridge.send(UiToBridge::AudioPcm(pcm));
             }
         } else {
@@ -1043,8 +1056,57 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_HOTKEY => {
             match wparam.0 as i32 {
                 HOTKEY_OPEN_ID => toggle_popover(),
-                HOTKEY_TALK_ID => toggle_mic(),
+                HOTKEY_TALK_ID => {
+                    toggle_mic();
+                    let arm_timer = APP.with(|c| {
+                        let mut b = c.borrow_mut();
+                        let Some(ref mut ctrl) = *b else {
+                            return None;
+                        };
+                        if ctrl.mic.is_some() {
+                            ctrl.talk_started_at = Some(Instant::now());
+                            Some(ctrl.msg_hwnd)
+                        } else {
+                            ctrl.talk_started_at = None;
+                            None
+                        }
+                    });
+                    if let Some(mh) = arm_timer {
+                        unsafe {
+                            let _ = SetTimer(Some(mh), TIMER_TALK_HOLD_ID, 35, None);
+                        }
+                    }
+                }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TALK_HOLD_ID {
+                let (kill_only, stop_and_send) = APP.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let Some(ref mut ctrl) = *b else {
+                        return (true, false);
+                    };
+                    if ctrl.mic.is_none() {
+                        ctrl.talk_started_at = None;
+                        return (true, false);
+                    }
+                    if is_hotkey_held(&ctrl.state.settings.talk_hotkey) {
+                        return (false, false);
+                    }
+                    let held = ctrl.talk_started_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(280));
+                    ctrl.talk_started_at = None;
+                    (true, held)
+                });
+                if kill_only {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_TALK_HOLD_ID);
+                    }
+                }
+                if stop_and_send {
+                    toggle_mic();
+                }
             }
             LRESULT(0)
         }

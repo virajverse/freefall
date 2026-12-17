@@ -13,8 +13,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassW, SW_SHOW,
-    SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WINDOW_DISPLAY_AFFINITY,
+    WINDOW_EX_STYLE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW,
+    WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -153,6 +154,7 @@ pub fn open_onboarding(
             ) {
                 style_window_frame(hwnd, resolve_dark(active_theme_mode()));
                 apply_window_icon(hwnd);
+                let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
                 *cell.borrow_mut() = Some(ObState {
                     hwnd,
                     step: 0,

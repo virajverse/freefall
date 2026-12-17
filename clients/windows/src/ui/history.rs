@@ -9,8 +9,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, RegisterClassW, SW_SHOW, SetForegroundWindow,
-    ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    SetWindowDisplayAffinity, ShowWindow, WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_OVERLAPPED,
+    WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -103,6 +104,7 @@ pub fn open_history(tasks: Vec<TaskRecord>, cb: HistoryCallbacks) {
             ) {
                 style_window_frame(hwnd, resolve_dark(active_theme_mode()));
                 apply_window_icon(hwnd);
+                let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
                 *c.borrow_mut() = Some(HistState {
                     hwnd,
                     tasks,
@@ -200,8 +202,19 @@ fn paint_history(canvas: &Canvas, w: f32, h: f32, dark: bool) {
             lx += 60.0;
         }
 
-        let max_steps = ((h - 104.0) / 42.0).floor().max(1.0) as usize;
-        let mut sy = 94.0;
+        let note_text = rec.notes.last().map(|s| s.trim()).filter(|s| !s.is_empty());
+        let note_h = if note_text.is_some() { 54.0 } else { 0.0 };
+        if let Some(note) = note_text {
+            let ny = 88.0;
+            canvas.fill_round_rect(rx, ny, rw, 46.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
+            canvas.stroke_round_rect(rx, ny, rw, 46.0, radius::FIELD, palette::CANOPY.resolve(dark).with_alpha(0.35), 0.75);
+            canvas.draw_text("Reply:", rx + 10.0, ny + 4.0, 44.0, 18.0, TypeStyle::Caption, palette::CANOPY.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(note, rx + 54.0, ny + 4.0, rw - 64.0, 38.0, TypeStyle::Callout, palette::INK.resolve(dark), AlignH::Left, AlignV::Top, true);
+        }
+
+        let start_y = 94.0 + note_h;
+        let max_steps = ((h - start_y - 10.0) / 42.0).floor().max(1.0) as usize;
+        let mut sy = start_y;
         for (idx, step) in rec.steps.iter().enumerate().skip(st.step_scroll).take(max_steps) {
             canvas.fill_round_rect(rx, sy, rw, 38.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
             canvas.draw_text(&format!("{}", idx + 1), rx + 10.0, sy + 4.0, 20.0, 18.0, TypeStyle::Mono, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);

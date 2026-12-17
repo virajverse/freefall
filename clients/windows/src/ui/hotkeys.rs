@@ -3,8 +3,9 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey, VK_ESCAPE, VK_RETURN, VK_SPACE,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN,
+    VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 
 pub const HOTKEY_OPEN_ID: i32 = 101;
@@ -59,5 +60,33 @@ pub fn register_global(hwnd: HWND, id: i32, spec: &str) -> Result<(), String> {
 pub fn unregister_global(hwnd: HWND, id: i32) {
     unsafe {
         let _ = UnregisterHotKey(Some(hwnd), id);
+    }
+}
+
+/// Returns true while the primary key and modifiers of `spec` are physically held down.
+pub fn is_hotkey_held(spec: &str) -> bool {
+    let Some(parsed) = parse_hotkey(spec) else {
+        return false;
+    };
+    unsafe {
+        if (GetAsyncKeyState(parsed.vk as i32) as u16 & 0x8000) == 0 {
+            return false;
+        }
+        if (parsed.mods & MOD_CONTROL.0) != 0 && (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) == 0 {
+            return false;
+        }
+        if (parsed.mods & MOD_SHIFT.0) != 0 && (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) == 0 {
+            return false;
+        }
+        if (parsed.mods & MOD_ALT.0) != 0 && (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) == 0 {
+            return false;
+        }
+        if (parsed.mods & MOD_WIN.0) != 0
+            && (GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) == 0
+            && (GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) == 0
+        {
+            return false;
+        }
+        true
     }
 }
