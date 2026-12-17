@@ -13,7 +13,7 @@ pub const KEY_ENVS: &[(&str, &str, &str)] = &[
     ("anthropic", "ANTHROPIC_API_KEY", "Anthropic"),
     ("gemini", "GEMINI_API_KEY", "Google Gemini"),
     ("openrouter", "OPENROUTER_API_KEY", "OpenRouter"),
-    ("groq", "GROQ_API_KEY", "Groq Whisper"),
+    ("groq", "GROQ_API_KEY", "Groq (LLM & Whisper)"),
     ("deepseek", "DEEPSEEK_API_KEY", "DeepSeek"),
     ("vercel", "AI_GATEWAY_API_KEY", "Vercel AI Gateway"),
     ("openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "OpenAI-compatible"),

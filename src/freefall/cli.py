@@ -21,6 +21,7 @@ DEFAULT_PING_MODELS = {
     "anthropic": "anthropic:claude-haiku-5-5",
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
+    "groq": "groq:qwen/qwen3.8-27b",
     "deepseek": "deepseek:deepseek-flash",
 }
 
@@ -272,6 +273,7 @@ KEY_ENV_FOR = {
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "groq": "GROQ_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
@@ -285,6 +287,7 @@ APP_PROVIDERS = {
     "openai": "openai",
     "anthropic": "anthropic",
     "gemini": "gemini",
+    "groq": "groq",
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
@@ -638,6 +641,7 @@ def cmd_doctor(args) -> int:
         "anthropic",
         "gemini",
         "openrouter",
+        "groq",
         "deepseek",
         "vercel",
         "openai-compatible",

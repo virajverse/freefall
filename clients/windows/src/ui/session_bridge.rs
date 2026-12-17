@@ -257,7 +257,7 @@ fn ensure_brain_running(cfg: &BridgeConfig, inbox: &Arc<Mutex<VecDeque<BridgeToU
     if !cfg.stt_language.is_empty() {
         cmd.arg("--stt-language").arg(&cfg.stt_language);
     }
-    if cfg.stt.starts_with("groq:") && !cfg.base_urls.contains_key("groq") {
+    if (cfg.stt.starts_with("groq:") || cfg.provider.starts_with("groq:")) && !cfg.base_urls.contains_key("groq") {
         cmd.env("FREEFALL_GROQ_BASE_URL", "https://api.groq.com/openai/v1");
     }
     for (vendor, raw_url) in &cfg.base_urls {
