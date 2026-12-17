@@ -132,7 +132,8 @@ jobs:
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
           }
-          [IO.File]::WriteAllLines((Join-Path $dist "SHA256SUMS.txt"), $hashes, (New-Object Text.UTF8Encoding $false))
+          $content = ($hashes -join "`n") + "`n"
+          [IO.File]::WriteAllText((Join-Path $dist "SHA256SUMS.txt"), $content, (New-Object Text.UTF8Encoding $false))
           Get-Content (Join-Path $dist "SHA256SUMS.txt")
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -169,8 +170,8 @@ jobs:
         run: |
           if [ -z "$TAG" ]; then TAG="v3.0.0"; fi
           export TAG EXE_SHA ZIP_SHA EXE_SIZE ZIP_SIZE
-          EXE_SHA=$(awk '/Freefall-windows-x64\.exe$/ {print $1}' dist/SHA256SUMS.txt)
-          ZIP_SHA=$(awk '/Freefall-windows-x64-portable\.zip$/ {print $1}' dist/SHA256SUMS.txt)
+          EXE_SHA=$(sha256sum dist/Freefall-windows-x64.exe | awk '{print $1}')
+          ZIP_SHA=$(sha256sum dist/Freefall-windows-x64-portable.zip | awk '{print $1}')
           EXE_SIZE=$(du -h dist/Freefall-windows-x64.exe | cut -f1)
           ZIP_SIZE=$(du -h dist/Freefall-windows-x64-portable.zip | cut -f1)
 
