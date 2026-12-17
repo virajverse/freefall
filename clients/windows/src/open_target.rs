@@ -681,4 +681,31 @@ mod tests {
         assert!(is_target_app("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_target_app("Notepad", "chrome.exe"));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn runtime_open_respects_guide_dry_run_and_private_scope() {
+        use freefall_client_core::privacy::CaptureScope;
+        use freefall_protocol::Mode;
+
+        let scope = CaptureScope::FullScreen { display: 0 };
+        let err = runtime::execute_open("notepad", Mode::Guide, &scope).unwrap_err();
+        assert!(err.starts_with("guide_mode"), "unexpected error: {err}");
+
+        let dry_url = runtime::execute_open("https://example.com", Mode::DryRun, &scope).unwrap();
+        assert_eq!(dry_url["via"], "dry-run");
+
+        let dry_app = runtime::execute_open("notepad", Mode::DryRun, &scope).unwrap();
+        assert_eq!(dry_app["via"], "dry-run");
+
+        let private_note = CaptureScope::Private {
+            name: "notepad".into(),
+            binding: freefall_client_core::privacy::TargetBinding { pid: 1, start_time: 1 },
+            display: 0,
+        };
+        assert_eq!(
+            runtime::execute_open("https://example.com", Mode::DryRun, &private_note).unwrap_err(),
+            "off_target_app"
+        );
+    }
 }
