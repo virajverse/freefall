@@ -18,6 +18,15 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+fn powershell_exe() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("SystemRoot")?)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    path.is_file().then_some(path)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TtsStatus {
     pub python_found: bool,
@@ -33,6 +42,7 @@ pub struct SpeakRequest {
     pub voice: String,
     pub rate: String,
     pub server_url: String,
+    pub api_key: String,
 }
 
 struct QueuedSpeak {
@@ -87,6 +97,64 @@ pub fn stop() {
 }
 
 /// Queue text to be spoken with the configured TTS engine and voice.
+pub fn openai_tts_key() -> String {
+    super::dpapi_keys::KeyStore::default_store()
+        .env_vars()
+        .into_iter()
+        .find_map(|(name, value)| (name == "OPENAI_API_KEY").then_some(value))
+        .unwrap_or_default()
+}
+
+/// Installed Windows SAPI voices as (voice name, display label).
+pub fn system_voices() -> Vec<(String, String)> {
+    let Some(powershell) = powershell_exe() else {
+        return Vec::new();
+    };
+    let script = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; @($s.GetInstalledVoices() | ForEach-Object { [pscustomobject]@{id=$_.VoiceInfo.Name; culture=$_.VoiceInfo.Culture.Name} }) | ConvertTo-Json -Compress; $s.Dispose()";
+    let mut cmd = Command::new(powershell);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        script,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let Ok(out) = cmd.output() else { return Vec::new() };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    let rows = value.as_array().cloned().unwrap_or_else(|| vec![value]);
+    let mut voices: Vec<(String, String)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let id = row.get("id")?.as_str()?.trim();
+            let culture = row.get("culture").and_then(|v| v.as_str()).unwrap_or("");
+            (!id.is_empty()).then(|| {
+                (
+                    id.to_string(),
+                    if culture.is_empty() {
+                        id.to_string()
+                    } else {
+                        format!("{id} ({culture})")
+                    },
+                )
+            })
+        })
+        .collect();
+    voices.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
+    voices.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    voices
+}
+
 pub fn speak(text: &str, engine: &str, voice: &str, rate: &str, server_url: &str) {
     speak_with_callback(text, engine, voice, rate, server_url, |_| {});
 }
@@ -111,14 +179,41 @@ where
     }
     let epoch = state().epoch.load(Ordering::SeqCst);
     let tx = ensure_sender();
+    let selected_engine = if engine.trim().is_empty() {
+        "edge"
+    } else {
+        engine.trim()
+    };
+    let selected_voice = if voice.trim().is_empty() {
+        match selected_engine {
+            "system" => String::new(),
+            "openai" => "alloy".into(),
+            _ => "en-US-ChristopherNeural".into(),
+        }
+    } else {
+        voice.trim().into()
+    };
     let item = QueuedSpeak {
         epoch,
         req: SpeakRequest {
             text: cleaned,
-            engine: if engine.trim().is_empty() { "edge".into() } else { engine.trim().into() },
-            voice: if voice.trim().is_empty() { "en-US-ChristopherNeural".into() } else { voice.trim().into() },
-            rate: if rate.trim().is_empty() { "+0%".into() } else { rate.trim().into() },
-            server_url: if server_url.trim().is_empty() { "http://127.0.0.1:5050".into() } else { server_url.trim().into() },
+            engine: selected_engine.into(),
+            voice: selected_voice,
+            rate: if rate.trim().is_empty() {
+                "+0%".into()
+            } else {
+                rate.trim().into()
+            },
+            server_url: if server_url.trim().is_empty() {
+                "http://127.0.0.1:5050".into()
+            } else {
+                server_url.trim().into()
+            },
+            api_key: if selected_engine.eq_ignore_ascii_case("openai") {
+                openai_tts_key()
+            } else {
+                String::new()
+            },
         },
         done: Some(Box::new(on_done)),
     };
@@ -146,8 +241,14 @@ impl PyWorker {
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn().map_err(|e| format!("Cannot launch TTS worker: {e}"))?;
-        let stdin = child.stdin.take().ok_or_else(|| "TTS worker stdin unavailable".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "TTS worker stdout unavailable".to_string())?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "TTS worker stdin unavailable".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "TTS worker stdout unavailable".to_string())?;
         Ok(Self {
             child,
             stdin: BufWriter::new(stdin),
@@ -163,6 +264,7 @@ impl PyWorker {
             "voice": req.voice,
             "rate": req.rate,
             "server_url": req.server_url,
+            "api_key": req.api_key,
         });
         let line = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
         self.stdin.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
@@ -176,11 +278,21 @@ impl PyWorker {
         }
         let v: serde_json::Value = serde_json::from_str(resp_line.trim()).map_err(|e| format!("Bad TTS JSON: {e}"))?;
         if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-            let path = v.get("path").and_then(|s| s.as_str()).ok_or_else(|| "Missing path from TTS".to_string())?;
-            let used_engine = v.get("engine").and_then(|s| s.as_str()).unwrap_or(&req.engine).to_string();
+            let path = v
+                .get("path")
+                .and_then(|s| s.as_str())
+                .ok_or_else(|| "Missing path from TTS".to_string())?;
+            let used_engine = v
+                .get("engine")
+                .and_then(|s| s.as_str())
+                .unwrap_or(&req.engine)
+                .to_string();
             Ok((PathBuf::from(path), used_engine))
         } else {
-            let err = v.get("error").and_then(|s| s.as_str()).unwrap_or("TTS synthesis failed");
+            let err = v
+                .get("error")
+                .and_then(|s| s.as_str())
+                .unwrap_or("TTS synthesis failed");
             Err(err.to_string())
         }
     }
@@ -272,24 +384,44 @@ fn worker_thread(rx: mpsc::Receiver<QueuedSpeak>) {
             Ok("Cancelled".into())
         } else {
             match synth_res {
-                Some(Ok((path, used_engine))) => {
-                    match super::audio_win::play_audio_file(&path, &cancel) {
-                        Ok(()) => Ok(format!("Spoke via {used_engine} ({})", item.req.voice)),
-                        Err(mci_err) => match speak_sapi_direct(&item.req.text, &item.req.rate, &cancel) {
-                            Ok(()) => Ok(format!("Spoke via Windows Offline fallback ({mci_err})")),
-                            Err(sapi_err) => Err(format!("{mci_err}; {sapi_err}")),
-                        },
-                    }
-                }
+                Some(Ok((path, used_engine))) => match super::audio_win::play_audio_file(&path, &cancel) {
+                    Ok(()) => Ok(format!("Spoke via {used_engine} ({})", item.req.voice)),
+                    Err(_) if cancel.load(Ordering::SeqCst) => Ok("Cancelled".into()),
+                    Err(mci_err) => match speak_sapi_direct(
+                        &item.req.text,
+                        &item.req.rate,
+                        &item.req.engine,
+                        &item.req.voice,
+                        &cancel,
+                    ) {
+                        Ok(()) => Ok(format!("Spoke via Windows Offline fallback ({mci_err})")),
+                        Err(sapi_err) => Err(format!("{mci_err}; {sapi_err}")),
+                    },
+                },
                 Some(Err(py_err)) => {
-                    // Direct offline SAPI safety net so Windows users still hear speech if Python/Edge fails.
-                    match speak_sapi_direct(&item.req.text, &item.req.rate, &cancel) {
-                        Ok(()) => Ok(format!("Spoke via Windows Offline fallback ({py_err})")),
-                        Err(sapi_err) => Err(format!("{py_err}; {sapi_err}")),
+                    if cancel.load(Ordering::SeqCst) {
+                        Ok("Cancelled".into())
+                    } else {
+                        // Direct offline SAPI safety net so Windows users still hear speech if Python/Edge fails.
+                        match speak_sapi_direct(
+                            &item.req.text,
+                            &item.req.rate,
+                            &item.req.engine,
+                            &item.req.voice,
+                            &cancel,
+                        ) {
+                            Ok(()) => Ok(format!("Spoke via Windows Offline fallback ({py_err})")),
+                            Err(sapi_err) => Err(format!("{py_err}; {sapi_err}")),
+                        }
                     }
                 }
                 None => Err("TTS worker unavailable".into()),
             }
+        };
+        let final_res = if cancel.load(Ordering::SeqCst) || item.epoch != st.epoch.load(Ordering::SeqCst) {
+            Ok("Cancelled".into())
+        } else {
+            final_res
         };
 
         if let Some(cb) = item.done.take() {
@@ -304,26 +436,54 @@ fn rate_to_sapi(rate: &str) -> i32 {
     (pct / 10).clamp(-6, 6)
 }
 
-fn speak_sapi_direct(text: &str, rate: &str, cancel: &AtomicBool) -> Result<(), String> {
+fn speak_sapi_direct(text: &str, rate: &str, engine: &str, voice: &str, cancel: &AtomicBool) -> Result<(), String> {
     #[cfg(windows)]
     {
+        if !super::audio_win::has_speaker() {
+            return Err("No speaker output device found on this PC.".into());
+        }
+        let powershell = powershell_exe().ok_or("Windows PowerShell is unavailable.")?;
         let escaped = text.replace('\'', "''");
+        let selected_voice = if engine == "system" {
+            voice.replace('\'', "''")
+        } else {
+            String::new()
+        };
         let sapi_rate = rate_to_sapi(rate);
         let script = format!(
             "Add-Type -AssemblyName System.Speech; \
              $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+             if ('{selected_voice}' -ne '') {{ $s.SelectVoice('{selected_voice}') }}; \
              $s.Rate = {sapi_rate}; \
-             $p = $s.SpeakAsync('{escaped}'); \
-             while (-not $p.IsCompleted) {{ Start-Sleep -Milliseconds 50 }}"
+             $s.Speak('{escaped}')"
         );
-        let mut child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
-            .stdin(Stdio::null())
+        let mut child = Command::new(powershell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "-",
+            ])
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("PowerShell SAPI failed: {e}"))?;
+        let Some(mut stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("PowerShell SAPI input was unavailable.".into());
+        };
+        if let Err(e) = stdin.write_all(script.as_bytes()) {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("PowerShell SAPI input failed: {e}"));
+        }
+        drop(stdin);
         loop {
             if cancel.load(Ordering::SeqCst) {
                 let _ = child.kill();
@@ -331,7 +491,13 @@ fn speak_sapi_direct(text: &str, rate: &str, cancel: &AtomicBool) -> Result<(), 
                 return Ok(());
             }
             match child.try_wait() {
-                Ok(Some(_)) => return Ok(()),
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    return Err(format!(
+                        "Windows Offline voice failed (PowerShell exit code {}).",
+                        status.code().map_or_else(|| "unknown".into(), |code| code.to_string())
+                    ));
+                }
                 Ok(None) => std::thread::sleep(Duration::from_millis(35)),
                 Err(e) => return Err(e.to_string()),
             }
@@ -339,7 +505,7 @@ fn speak_sapi_direct(text: &str, rate: &str, cancel: &AtomicBool) -> Result<(), 
     }
     #[cfg(not(windows))]
     {
-        let _ = (text, rate, cancel);
+        let _ = (text, rate, engine, voice, cancel);
         Err("Windows only".into())
     }
 }
@@ -382,9 +548,10 @@ pub fn tts_status() -> TtsStatus {
     let edge_tts = v.get("edge_tts").and_then(|b| b.as_bool()).unwrap_or(false);
     let speech_recognition = v.get("speech_recognition").and_then(|b| b.as_bool()).unwrap_or(false);
     let detail = match (edge_tts, speech_recognition) {
-        (true, true) => "Edge-TTS + Free STT ready".into(),
-        (true, false) => "Edge-TTS ready".into(),
-        (false, _) => "Click Setup Edge-TTS to install neural voices".into(),
+        (true, true) => "Edge-TTS and Free Google STT installed".into(),
+        (true, false) => "Edge-TTS installed; Free Google STT unavailable".into(),
+        (false, true) => "Free Google STT installed; Edge-TTS unavailable".into(),
+        (false, false) => "Voice engines unavailable; set up or repair Freefall".into(),
     };
     TtsStatus {
         python_found: true,
@@ -410,18 +577,18 @@ pub fn install_edge_tts() -> Result<String, String> {
     let out = cmd.output().map_err(|e| format!("Install command failed: {e}"))?;
     let body = String::from_utf8_lossy(&out.stdout);
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body.trim()) {
-        let msg = v.get("message").and_then(|s| s.as_str()).unwrap_or("Done").to_string();
-        if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+        let msg = v.get("message").and_then(|s| s.as_str()).unwrap_or("Voice setup returned no message").to_string();
+        if out.status.success() && v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
             return Ok(msg);
         }
         return Err(msg);
     }
-    if out.status.success() {
-        Ok("Edge-TTS ready".into())
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(if err.trim().is_empty() {
+        "Voice setup returned an invalid response".into()
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.trim().to_string())
-    }
+        err.trim().to_string()
+    })
 }
 
 /// Clean markdown noise before feeding text to neural TTS.

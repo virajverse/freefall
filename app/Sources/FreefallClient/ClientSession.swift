@@ -22,6 +22,9 @@ public struct SessionConfig {
     /// countdown is a backstop (it keeps the request open longer); Settings
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
+    /// Seconds to wait after a successful action so the screen can settle.
+    /// Settings maps Careful to 0.5 s and Fast to 0 s.
+    public var actionSettle: Double = 0.125
     public var capture = CaptureOptions()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
@@ -114,6 +117,8 @@ public final class ClientSession {
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
     public var confirmCountdown: Double
+    /// Screen-settle pause after a successful action, live-adjustable in Settings.
+    public var actionSettle: Double
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
@@ -203,6 +208,7 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
         confirmCountdown = config.confirmCountdown
+        actionSettle = config.actionSettle
         speakLive = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
@@ -1185,6 +1191,7 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out = backend.execute(command, mapping: mapping)
+            guard self.settleAfterAction(out, backend: backend, ticket: ticket) else { return }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1211,6 +1218,7 @@ public final class ClientSession {
             guard let self, self.generation == ticket else { return }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
+            guard self.settleAfterAction(out, backend: backend, ticket: ticket) else { return }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
@@ -1221,6 +1229,17 @@ public final class ClientSession {
                 self.finish(cmd, out)
             }
         }
+    }
+
+    /// Delay the next action after successful input so the changed screen has
+    /// time to settle. Work runs on the serial worker queue, never the UI queue.
+    @discardableResult
+    func settleAfterAction(_ out: ExecOutcome, backend: Executor, ticket: UUID) -> Bool {
+        let delay = min(0.5, max(0, actionSettle))
+        let skip = !out.ok || config.mode == .guide || config.mode == .dryRun || !backend.held.isEmpty
+            || ["noop", "overlay", "ax-read", "dry-run"].contains(out.via)
+        if !skip && delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        return generation == ticket
     }
 
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {

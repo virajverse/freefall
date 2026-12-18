@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Media::Audio::{
-    HWAVEIN, HWAVEOUT, MIDI_WAVE_OPEN_TYPE, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEHDR, WHDR_DONE,
-    waveInAddBuffer, waveInClose, waveInGetNumDevs, waveInOpen, waveInPrepareHeader,
-    waveInStart, waveInStop, waveInUnprepareHeader, waveOutClose, waveOutGetNumDevs,
-    waveOutOpen, waveOutPrepareHeader, waveOutUnprepareHeader, waveOutWrite,
+    HWAVEIN, HWAVEOUT, MIDI_WAVE_OPEN_TYPE, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEHDR, WAVEINCAPSW, WHDR_DONE,
+    waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs, waveInOpen, waveInPrepareHeader, waveInStart,
+    waveInStop, waveInUnprepareHeader, waveOutClose, waveOutGetNumDevs, waveOutOpen, waveOutPrepareHeader,
+    waveOutUnprepareHeader, waveOutWrite,
 };
 
 pub const SAMPLE_RATE: u32 = 24_000;
@@ -17,6 +17,36 @@ pub const BITS_PER_SAMPLE: u16 = 16;
 
 pub fn has_microphone() -> bool {
     unsafe { waveInGetNumDevs() > 0 }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicrophoneDevice {
+    pub id: u32,
+    pub name: String,
+}
+
+pub fn microphones() -> Vec<MicrophoneDevice> {
+    let count = unsafe { waveInGetNumDevs() };
+    (0..count)
+        .filter_map(|id| {
+            let mut caps = WAVEINCAPSW::default();
+            let rc = unsafe { waveInGetDevCapsW(id as usize, &mut caps, std::mem::size_of::<WAVEINCAPSW>() as u32) };
+            if rc != 0 {
+                return None;
+            }
+            let pname = unsafe { std::ptr::addr_of!(caps.szPname).read_unaligned() };
+            let end = pname.iter().position(|&c| c == 0).unwrap_or(pname.len());
+            let name = String::from_utf16_lossy(&pname[..end]).trim().to_string();
+            Some(MicrophoneDevice {
+                id,
+                name: if name.is_empty() {
+                    format!("Microphone {id}")
+                } else {
+                    name
+                },
+            })
+        })
+        .collect()
 }
 
 pub fn has_speaker() -> bool {
@@ -45,7 +75,7 @@ pub struct MicRecorder {
 }
 
 impl MicRecorder {
-    pub fn start() -> Result<Self, String> {
+    pub fn start(device_id: Option<u32>) -> Result<Self, String> {
         if !has_microphone() {
             return Err("No microphone found on this PC.".into());
         }
@@ -56,12 +86,26 @@ impl MicRecorder {
         let r2 = running.clone();
         let s2 = samples.clone();
         let l2 = level.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let handle = std::thread::Builder::new()
             .name("freefall-mic".into())
             .spawn(move || {
-                record_loop(r2, s2, l2);
+                record_loop(r2, s2, l2, device_id, ready_tx);
             })
             .map_err(|e| format!("mic thread: {e}"))?;
+
+        match ready_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let _ = handle.join();
+                return Err(e);
+            }
+            Err(e) => {
+                running.store(false, Ordering::Relaxed);
+                let _ = handle.join();
+                return Err(format!("microphone did not start: {e}"));
+            }
+        }
 
         Ok(Self {
             running,
@@ -80,11 +124,22 @@ impl MicRecorder {
     }
 }
 
-fn record_loop(running: Arc<AtomicBool>, samples: Arc<Mutex<Vec<u8>>>, level: Arc<Mutex<f64>>) {
+fn record_loop(
+    running: Arc<AtomicBool>,
+    samples: Arc<Mutex<Vec<u8>>>,
+    level: Arc<Mutex<f64>>,
+    device_id: Option<u32>,
+    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+) {
     let fmt = pcm_format();
     let mut hwi = HWAVEIN::default();
     unsafe {
-        if waveInOpen(Some(&mut hwi), u32::MAX, &fmt, None, None, MIDI_WAVE_OPEN_TYPE(0)) != 0 {
+        let selected = device_id.unwrap_or(u32::MAX);
+        let open_rc = waveInOpen(Some(&mut hwi), selected, &fmt, None, None, MIDI_WAVE_OPEN_TYPE(0));
+        if open_rc != 0 {
+            let _ = ready.send(Err(format!(
+                "Could not open microphone device {selected} (waveIn error {open_rc})."
+            )));
             return;
         }
         const BUF_LEN: usize = 2400; // 50 ms at 24kHz 16-bit mono
@@ -102,12 +157,25 @@ fn record_loop(running: Arc<AtomicBool>, samples: Arc<Mutex<Vec<u8>>>, level: Ar
         };
         let hdr_sz = std::mem::size_of::<WAVEHDR>() as u32;
         if waveInPrepareHeader(hwi, &mut h0, hdr_sz) != 0 || waveInPrepareHeader(hwi, &mut h1, hdr_sz) != 0 {
+            let _ = ready.send(Err("Could not prepare microphone capture buffers.".into()));
+            let _ = waveInUnprepareHeader(hwi, &mut h0, hdr_sz);
+            let _ = waveInUnprepareHeader(hwi, &mut h1, hdr_sz);
             let _ = waveInClose(hwi);
             return;
         }
         let _ = waveInAddBuffer(hwi, &mut h0, hdr_sz);
         let _ = waveInAddBuffer(hwi, &mut h1, hdr_sz);
-        let _ = waveInStart(hwi);
+        let start_rc = waveInStart(hwi);
+        if start_rc != 0 {
+            let _ = ready.send(Err(format!(
+                "Could not start microphone capture (waveIn error {start_rc})."
+            )));
+            let _ = waveInUnprepareHeader(hwi, &mut h0, hdr_sz);
+            let _ = waveInUnprepareHeader(hwi, &mut h1, hdr_sz);
+            let _ = waveInClose(hwi);
+            return;
+        }
+        let _ = ready.send(Ok(()));
 
         while running.load(Ordering::Relaxed) {
             for (hdr, buf) in [(&mut h0, &b0), (&mut h1, &b1)] {
@@ -182,9 +250,7 @@ pub fn play_pcm(pcm: &[u8]) {
 }
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
-};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
 
 #[link(name = "winmm")]
 unsafe extern "system" {
@@ -250,14 +316,7 @@ fn mci_status(cmd: &str) -> String {
     let mut wide: Vec<u16> = cmd.encode_utf16().collect();
     wide.push(0);
     let mut buf = [0u16; 128];
-    let rc = unsafe {
-        mciSendStringW(
-            wide.as_ptr(),
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            std::ptr::null_mut(),
-        )
-    };
+    let rc = unsafe { mciSendStringW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, std::ptr::null_mut()) };
     if rc != 0 {
         return String::new();
     }
@@ -280,7 +339,11 @@ pub fn play_audio_file(path: &std::path::Path, cancel: &AtomicBool) -> Result<()
     let id = NEXT_ALIAS.fetch_add(1, Ordering::Relaxed);
     let alias = format!("ff_tts_{id}");
     let quoted = path.to_string_lossy().replace('"', "");
-    let open_cmd = if path.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+    let open_cmd = if path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+    {
         format!("open \"{quoted}\" type waveaudio alias {alias}")
     } else {
         format!("open \"{quoted}\" type mpegvideo alias {alias}")
@@ -291,12 +354,34 @@ pub fn play_audio_file(path: &std::path::Path, cancel: &AtomicBool) -> Result<()
         return Err(mci_error_text(open_rc));
     }
     let play_rc = mci_exec(&format!("play {alias}"));
+    let mut playback_error = None;
+    let mut completed = false;
     if play_rc == 0 {
         let start = std::time::Instant::now();
+        let mut observed_playing = false;
+        let mut stopped_since = None;
         while !cancel.load(Ordering::Relaxed) && start.elapsed() < std::time::Duration::from_secs(90) {
             pump_sta_messages();
             let mode = mci_status(&format!("status {alias} mode"));
-            if mode.is_empty() || mode.eq_ignore_ascii_case("stopped") {
+            if mode.is_empty() {
+                playback_error = Some("Could not verify Windows audio playback status.".to_string());
+                break;
+            }
+            if mode.eq_ignore_ascii_case("playing") {
+                observed_playing = true;
+                stopped_since = None;
+            } else if mode.eq_ignore_ascii_case("stopped") {
+                if observed_playing {
+                    completed = true;
+                    break;
+                }
+                let since = stopped_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= std::time::Duration::from_secs(1) {
+                    playback_error = Some("Windows audio playback did not start.".to_string());
+                    break;
+                }
+            } else {
+                playback_error = Some(format!("Unexpected Windows audio playback state: {mode}."));
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -305,10 +390,17 @@ pub fn play_audio_file(path: &std::path::Path, cancel: &AtomicBool) -> Result<()
     let _ = mci_exec(&format!("stop {alias}"));
     let _ = mci_exec(&format!("close {alias}"));
     let _ = std::fs::remove_file(path);
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Windows audio playback was cancelled.".into());
+    }
     if play_rc != 0 {
         Err(mci_error_text(play_rc))
-    } else {
+    } else if let Some(error) = playback_error {
+        Err(error)
+    } else if completed {
         Ok(())
+    } else {
+        Err("Windows audio playback did not complete within 90 seconds.".into())
     }
 }
 

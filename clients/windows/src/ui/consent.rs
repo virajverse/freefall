@@ -8,17 +8,16 @@ use std::cell::RefCell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer, RegisterClassW,
-    SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOPMOST,
-    WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer, RegisterClassW, SW_SHOW,
+    SetForegroundWindow, SetTimer, ShowWindow, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
 use super::components::{HitList, paint_drop_mark, paint_primary_button, paint_secondary_button};
 use super::d2d::{
-    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, style_window_frame,
-    window_outer_size, with_d2d, work_area,
+    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, style_window_frame, window_outer_size, with_d2d,
+    work_area,
 };
 use super::state::active_theme_mode;
 use super::theme::{TypeStyle, palette, radius, resolve_dark};
@@ -26,6 +25,9 @@ use super::theme::{TypeStyle, palette, radius, resolve_dark};
 #[derive(Debug, Clone)]
 pub enum ConsentKind {
     DriveEnable,
+    DataDisclosure {
+        body: String,
+    },
     SafetyAction {
         confirm_id: String,
         summary: String,
@@ -55,6 +57,19 @@ thread_local! {
 
 pub fn show_drive_consent(on_result: impl FnMut(bool, bool) + 'static) {
     open_modal(ConsentKind::DriveEnable, on_result);
+}
+
+pub fn show_data_disclosure(body: String, on_result: impl FnMut(bool, bool) + 'static) {
+    open_modal(ConsentKind::DataDisclosure { body }, on_result);
+}
+
+pub fn is_data_disclosure_open() -> bool {
+    MODAL.with(|cell| {
+        matches!(
+            cell.borrow().as_ref().map(|d| &d.kind),
+            Some(ConsentKind::DataDisclosure { .. })
+        )
+    })
 }
 
 pub fn show_confirm_modal(
@@ -105,7 +120,17 @@ fn open_modal(kind: ConsentKind, on_result: impl FnMut(bool, bool) + 'static) {
         let _ = RegisterClassW(&wc);
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
         let ex = WS_EX_TOPMOST;
-        let (w, h) = window_outer_size(450, 215, style, ex);
+        let (client_w, client_h) = MODAL.with(|cell| {
+            if matches!(
+                cell.borrow().as_ref().map(|d| &d.kind),
+                Some(ConsentKind::DataDisclosure { .. })
+            ) {
+                (510, 300)
+            } else {
+                (450, 215)
+            }
+        });
+        let (w, h) = window_outer_size(client_w, client_h, style, ex);
         let wa = work_area();
         let px = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
         let py = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
@@ -143,13 +168,24 @@ fn paint_modal(canvas: &Canvas, w: f32, h: f32, dark: bool) {
         data.hits.clear();
 
         paint_drop_mark(canvas, 20.0, 18.0, 22.0, dark);
-        let (title, body, approve_lbl, deny_lbl, remaining) = match &data.kind {
+        let (title, body, approve_lbl, deny_lbl, remaining, body_height, disclosure) = match &data.kind {
             ConsentKind::DriveEnable => (
                 "Allow Drive mode?",
                 "Drive uses your real mouse and keyboard to act across Windows apps. Move the pointer or press Esc twice at any time to stop immediately.",
                 "Allow Drive",
-                "Keep Safe Mode",
+                "Cancel",
                 None,
+                82.0,
+                false,
+            ),
+            ConsentKind::DataDisclosure { body } => (
+                "Before Freefall connects",
+                body.as_str(),
+                "I Understand",
+                "Not Now",
+                None,
+                166.0,
+                true,
             ),
             ConsentKind::SafetyAction {
                 summary,
@@ -164,6 +200,8 @@ fn paint_modal(canvas: &Canvas, w: f32, h: f32, dark: bool) {
                     "Allow Now",
                     "Cancel",
                     Some(rem),
+                    82.0,
+                    false,
                 )
             }
         };
@@ -197,13 +235,13 @@ fn paint_modal(canvas: &Canvas, w: f32, h: f32, dark: bool) {
             );
         }
 
-        canvas.fill_round_rect(20.0, 56.0, w - 40.0, 82.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
+        canvas.fill_round_rect(20.0, 56.0, w - 40.0, body_height, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
         canvas.draw_text(
             body,
             32.0,
             66.0,
             w - 64.0,
-            64.0,
+            body_height - 20.0,
             TypeStyle::Body,
             palette::INK.resolve(dark),
             AlignH::Left,
@@ -212,8 +250,10 @@ fn paint_modal(canvas: &Canvas, w: f32, h: f32, dark: bool) {
         );
 
         let by = h - 46.0;
-        paint_secondary_button(canvas, 20.0, by, 96.0, 28.0, "Stop All", data.hovered == Some(ModalHit::StopAll), dark);
-        data.hits.push(20.0, by, 96.0, 28.0, ModalHit::StopAll);
+        if !disclosure {
+            paint_secondary_button(canvas, 20.0, by, 96.0, 28.0, "Stop All", data.hovered == Some(ModalHit::StopAll), dark);
+            data.hits.push(20.0, by, 96.0, 28.0, ModalHit::StopAll);
+        }
 
         paint_secondary_button(
             canvas,
@@ -278,11 +318,10 @@ extern "system" fn modal_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         WM_TIMER => {
             let expired = MODAL.with(|cell| {
                 if let Some(ModalData {
-                    kind: ConsentKind::SafetyAction {
-                        countdown_s,
-                        shown_at,
-                        ..
-                    },
+                    kind:
+                        ConsentKind::SafetyAction {
+                            countdown_s, shown_at, ..
+                        },
                     ..
                 }) = *cell.borrow()
                 {

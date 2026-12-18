@@ -342,6 +342,8 @@ fn escape_twice_nacks_and_stops_every_later_command() {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        x: None,
+        y: None,
     };
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.4)).unwrap(), Decision::KillAll);
@@ -608,6 +610,8 @@ const CLICK: UserEvent = UserEvent {
     kind: UserEventKind::MouseDown,
     tag: 0,
     t: 1.0,
+    x: None,
+    y: None,
 };
 
 fn esc(t: f64) -> UserEvent {
@@ -615,6 +619,8 @@ fn esc(t: f64) -> UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        x: None,
+        y: None,
     }
 }
 

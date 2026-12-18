@@ -3,13 +3,13 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-    RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN,
-    VK_RWIN, VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 
 pub const HOTKEY_OPEN_ID: i32 = 101;
 pub const HOTKEY_TALK_ID: i32 = 102;
+pub const HOTKEY_STOP_ID: i32 = 103;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParsedHotkey {
@@ -52,8 +52,13 @@ pub fn register_global(hwnd: HWND, id: i32, spec: &str) -> Result<(), String> {
     let parsed = parse_hotkey(spec).ok_or_else(|| format!("invalid shortcut: {spec}"))?;
     unsafe {
         UnregisterHotKey(Some(hwnd), id).ok();
-        RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(parsed.mods | MOD_NOREPEAT.0), parsed.vk)
-            .map_err(|_| format!("{spec} is in use by another app or Windows"))
+        RegisterHotKey(
+            Some(hwnd),
+            id,
+            HOT_KEY_MODIFIERS(parsed.mods | MOD_NOREPEAT.0),
+            parsed.vk,
+        )
+        .map_err(|_| format!("{spec} is in use by another app or Windows"))
     }
 }
 

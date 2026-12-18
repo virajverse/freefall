@@ -33,11 +33,12 @@ jobs:
   build-and-verify:
     name: Build & Verify Windows EXE
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # release signing checks the tag points to this commit
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -56,7 +57,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check --upgrade pip
-          python -m pip install --disable-pip-version-check -e ".[dev]" "edge-tts>=7.0.0" "SpeechRecognition>=3.10.0" pytest
+          python -m pip install --disable-pip-version-check -e ".[dev,windows-voice]" pytest
 
       - name: Verify Python tests, STT presets & Edge-TTS module
         shell: pwsh
@@ -105,23 +106,104 @@ jobs:
             throw "Unexpected --self-test output: $out"
           }
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Build the bundled Windows MSI
+        id: msi
+        shell: pwsh
+        run: |
+          $project = Get-Content pyproject.toml -Raw
+          if ($project -notmatch '(?ms)^\[project\].*?^version = "(\d+\.\d+\.\d+)"') {
+            throw "Could not read the project version from pyproject.toml"
+          }
+          $version = $Matches[1]
+          $msi = "clients\windows\packaging\out\Freefall-$version-x64.msi"
+          & pwsh -NoProfile -File clients\windows\packaging\build-msi.ps1 `
+            -HostPython (Get-Command python).Source -Version $version
+          if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path -LiteralPath $msi)) { throw "MSI build reported success without producing $msi" }
+          "path=$msi" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "version=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Sign release binaries and MSI
+        id: sign
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        shell: pwsh
+        env:
+          MSI_PATH: ${{ steps.msi.outputs.path }}
+          VERSION: ${{ steps.msi.outputs.version }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          FREEFALL_WINDOWS_PFX_BASE64: ${{ secrets.FREEFALL_WINDOWS_PFX_BASE64 }}
+          FREEFALL_WINDOWS_PFX_PASSWORD: ${{ secrets.FREEFALL_WINDOWS_PFX_PASSWORD }}
+        run: |
+          if ($env:RELEASE_TAG -cne "v$env:VERSION") { throw "Release tag must match the project version" }
+          $tagCommit = (git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}").Trim()
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -ne (git rev-parse HEAD).Trim()) { throw "Release tag must point to this commit" }
+          $publisher = & .\clients\windows\packaging\sign-release.ps1 -Msi $env:MSI_PATH -Version $env:VERSION
+          if ($publisher -notmatch '^[0-9A-F]{40}$') { throw "Signing did not return a certificate thumbprint" }
+          "publisher=$publisher" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Sign and verify the release update manifest
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        shell: pwsh
+        env:
+          MSI_PATH: ${{ steps.msi.outputs.path }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          RELEASE_REPO: ${{ github.repository }}
+          PUBLISHER: ${{ steps.sign.outputs.publisher }}
+          FREEFALL_UPDATE_ED25519_PRIVATE_KEY: ${{ secrets.FREEFALL_UPDATE_ED25519_PRIVATE_KEY }}
+        run: |
+          $python = "clients\windows\packaging\out\stage\brain\python\python.exe"
+          & $python -I -B scripts\sign_windows_update.py --msi $env:MSI_PATH --tag $env:RELEASE_TAG `
+            --repo $env:RELEASE_REPO --publisher $env:PUBLISHER
+          if ($LASTEXITCODE -ne 0) { throw "Signed update manifest verification failed" }
+
+      - name: Install and check the Windows MSI
+        shell: pwsh
+        env:
+          MSI_PATH: ${{ steps.msi.outputs.path }}
+          VERSION: ${{ steps.msi.outputs.version }}
+        run: |
+          & pwsh -NoProfile -File clients\windows\packaging\check-msi.ps1 -Msi $env:MSI_PATH -Version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "check-msi.ps1 failed with exit code $LASTEXITCODE" }
+
       - name: Package Windows EXE, portable ZIP & SHA256 checksums
         shell: pwsh
+        env:
+          VERSION: ${{ steps.msi.outputs.version }}
+          PUBLISHER: ${{ steps.sign.outputs.publisher }}
         run: |
           $dist = Join-Path (Get-Location).Path "dist"
           $stage = Join-Path (Get-Location).Path "stage-portable"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dist, $stage
           New-Item -ItemType Directory -Force -Path $dist, $stage, (Join-Path $stage "packaging") | Out-Null
 
-          $uiExe = Join-Path $env:CARGO_TARGET_DIR "release\freefall-ui.exe"
-          $cliExe = Join-Path $env:CARGO_TARGET_DIR "release\freefall-windows.exe"
+          $out = Join-Path (Get-Location).Path "clients\windows\packaging\out"
+          $uiExe = Join-Path $out "stage\bin\freefall-ui.exe"
+          $cliExe = Join-Path $out "stage\bin\freefall-windows.exe"
+          $msi = Join-Path $out "Freefall-$env:VERSION-x64.msi"
+          if (-not (Test-Path -LiteralPath $msi)) { throw "Missing MSI: $msi" }
+          Copy-Item -LiteralPath $msi -Destination $dist
+          if ($env:PUBLISHER) {
+            foreach ($name in @('freefall-update.json', 'freefall-update.json.sig')) {
+              $manifest = Join-Path $out $name
+              if (-not (Test-Path -LiteralPath $manifest)) { throw "Missing signed release file: $manifest" }
+              Copy-Item -LiteralPath $manifest -Destination $dist
+            }
+          }
 
           Copy-Item $uiExe (Join-Path $dist "Freefall-windows-x64.exe")
           Copy-Item $uiExe (Join-Path $stage "freefall-ui.exe")
           Copy-Item $cliExe (Join-Path $stage "freefall-windows.exe")
           Copy-Item "clients\windows\packaging\freefall.ico" (Join-Path $stage "packaging\freefall.ico")
           Copy-Item "clients\windows\packaging\freefall-ui.cmd" (Join-Path $stage "freefall-ui.cmd")
-          Copy-Item "clients\windows\packaging\setup-brain.ps1" (Join-Path $stage "setup-brain.ps1")
+          $sourceRef = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sourceRef -notmatch '^[0-9a-fA-F]{40}$') { throw "Cannot determine the release commit" }
+          $setup = [IO.File]::ReadAllText((Join-Path (Get-Location).Path "clients\windows\packaging\setup-brain.ps1"))
+          if (-not $setup.Contains('__FREEFALL_SOURCE_REF__')) { throw "The portable setup source reference marker is missing" }
+          [IO.File]::WriteAllText((Join-Path $stage "setup-brain.ps1"), $setup.Replace('__FREEFALL_SOURCE_REF__', $sourceRef), (New-Object Text.UTF8Encoding $false))
           Copy-Item "docs\windows-ui.md" (Join-Path $stage "WINDOWS-UI.md")
           Copy-Item "README.md" (Join-Path $stage "README.md")
           Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
@@ -168,17 +250,37 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
-          if [ -z "$TAG" ]; then TAG="v3.0.0"; fi
-          export TAG EXE_SHA ZIP_SHA EXE_SIZE ZIP_SIZE
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Invalid release tag'; exit 1; }
+          MSI="dist/Freefall-${TAG#v}-x64.msi"
+          for file in "$MSI" dist/freefall-update.json dist/freefall-update.json.sig; do
+            test -s "$file" || { echo "Missing signed release file: $file"; exit 1; }
+          done
+          export TAG EXE_SHA ZIP_SHA MSI_SHA EXE_SIZE ZIP_SIZE MSI_SIZE MSI
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          msi = Path(os.environ['MSI'])
+          manifest = json.loads(Path('dist/freefall-update.json').read_text(encoding='utf-8'))
+          asset = manifest['assets']['windows-x64']
+          with msi.open('rb') as stream:
+              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+          if (manifest['tag'] != os.environ['TAG'] or asset['name'] != msi.name
+                  or asset['size'] != msi.stat().st_size or asset['sha256'] != digest
+                  or not re.fullmatch(r'[0-9A-F]{40}', asset['publisher'])):
+              raise SystemExit('Release MSI does not match the signed update manifest')
+          PY
           EXE_SHA=$(sha256sum dist/Freefall-windows-x64.exe | awk '{print $1}')
           ZIP_SHA=$(sha256sum dist/Freefall-windows-x64-portable.zip | awk '{print $1}')
+          MSI_SHA=$(sha256sum "$MSI" | awk '{print $1}')
           EXE_SIZE=$(du -h dist/Freefall-windows-x64.exe | cut -f1)
           ZIP_SIZE=$(du -h dist/Freefall-windows-x64-portable.zip | cut -f1)
+          MSI_SIZE=$(du -h "$MSI" | cut -f1)
 
           cat <<'EOF' > release-notes.tmpl.md
           # Freefall __TAG__ — Native Windows 10/11 UI & Voice Agent
 
-          **Freefall** brings a full **1:1 Native Windows desktop experience** built in pure Rust (`Direct2D` + `DirectWrite` + `DWM` + `Win32`), paired with **Groq Whisper Speech-to-Text** and **free Edge-TTS neural voices (322+ voices, zero API key required)**.
+          **Freefall** provides a native Windows desktop interface built with Rust, Direct2D, DirectWrite, DWM and Win32, with Groq Whisper and Edge-TTS voice support.
 
           > An open-source voice and screen computer-use agent that works with OpenAI, Anthropic Claude, Google Gemini, OpenRouter, Groq, Ollama, LM Studio, or any OpenAI-compatible model.
 
@@ -205,7 +307,8 @@ jobs:
 
           | Artifact | Size | SHA-256 |
           |---|---|---|
-          | `Freefall-windows-x64.exe` *(Standalone Windows UI executable)* | __EXE_SIZE__ | `__EXE_SHA__` |
+          | `Freefall-__VERSION__-x64.msi` *(signed installer)* | __MSI_SIZE__ | `__MSI_SHA__` |
+          | `Freefall-windows-x64.exe` *(Windows UI executable)* | __EXE_SIZE__ | `__EXE_SHA__` |
           | `Freefall-windows-x64-portable.zip` *(UI + Headless CLI + Setup script + Docs)* | __ZIP_SIZE__ | `__ZIP_SHA__` |
 
           ### Verified In This Build
@@ -217,8 +320,8 @@ jobs:
 
           ## Quick Start (Windows 10 / 11)
 
-          1. Download and extract **`Freefall-windows-x64-portable.zip`** (or download **`Freefall-windows-x64.exe`**).
-          2. Run **`setup-brain.ps1`** once (requires Python 3.11+) to set up the local `.venv` with Freefall, `edge-tts`, and `SpeechRecognition`.
+          1. Install **`Freefall-__VERSION__-x64.msi`** for the bundled application and brain.
+          2. For the portable ZIP, extract it and run **`setup-brain.ps1`** once (requires Python 3.11+ and Git).
           3. Double-click **`freefall-ui.exe`** and open **Settings → Voice & Shortcuts** to test your voice (**▶ Test**) and add your model / Groq API key in **Brain & Keys**.
 
           For source builds and architecture details, see [WINDOWS-UI.md](https://github.com/__REPO__/blob/__TAG__/docs/windows-ui.md).
@@ -229,7 +332,8 @@ jobs:
           from pathlib import Path
 
           text = Path("release-notes.tmpl.md").read_text(encoding="utf-8")
-          for key in ("TAG", "EXE_SHA", "ZIP_SHA", "EXE_SIZE", "ZIP_SIZE", "REPO"):
+          os.environ['VERSION'] = os.environ['TAG'][1:]
+          for key in ("TAG", "VERSION", "EXE_SHA", "ZIP_SHA", "MSI_SHA", "EXE_SIZE", "ZIP_SIZE", "MSI_SIZE", "REPO"):
               text = text.replace(f"__{key}__", os.environ.get(key, ""))
           Path("release-notes.md").write_text(text, encoding="utf-8")
           PY

@@ -69,7 +69,9 @@ pub fn paint_drop_mark(canvas: &Canvas, x: f32, y: f32, size: f32, dark: bool) {
 }
 
 pub fn paint_keycap(canvas: &Canvas, x: f32, y: f32, text: &str, lit: bool, dark: bool) -> f32 {
-    let (tw, _) = canvas.ctx.measure_text(text, TypeStyle::Mono.size(), TypeStyle::Mono.weight(), true, 240.0);
+    let (tw, _) = canvas
+        .ctx
+        .measure_text(text, TypeStyle::Mono.size(), TypeStyle::Mono.weight(), true, 240.0);
     let w = (tw + 12.0).max(22.0);
     let h = 20.0;
     canvas.fill_round_rect(x, y, w, h, 5.0, palette::SURFACE.resolve(dark));
@@ -171,9 +173,38 @@ pub fn paint_primary_button(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, lab
     } else {
         palette::CANOPY.resolve(dark)
     };
-    canvas.fill_round_rect(x, y + 2.0, w, h, radius::BUTTON, palette::CANOPY.resolve(dark).with_alpha(0.30));
-    canvas.fill_linear_gradient_rect(x, y, w, h, radius::BUTTON, [x, y], [x, y + h], &[(0.0, top), (1.0, bot)]);
-    canvas.draw_text_custom(label, x, y, w, h, 12.5, 600, false, Rgba::WHITE, AlignH::Center, AlignV::Center, false);
+    canvas.fill_round_rect(
+        x,
+        y + 2.0,
+        w,
+        h,
+        radius::BUTTON,
+        palette::CANOPY.resolve(dark).with_alpha(0.30),
+    );
+    canvas.fill_linear_gradient_rect(
+        x,
+        y,
+        w,
+        h,
+        radius::BUTTON,
+        [x, y],
+        [x, y + h],
+        &[(0.0, top), (1.0, bot)],
+    );
+    canvas.draw_text_custom(
+        label,
+        x,
+        y,
+        w,
+        h,
+        12.5,
+        600,
+        false,
+        Rgba::WHITE,
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 }
 
 pub fn paint_secondary_button(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, label: &str, hovered: bool, dark: bool) {
@@ -184,11 +215,35 @@ pub fn paint_secondary_button(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, l
     };
     canvas.fill_round_rect(x, y, w, h, radius::BUTTON, bg);
     canvas.stroke_round_rect(x, y, w, h, radius::BUTTON, palette::HAIRLINE_STRONG.resolve(dark), 0.75);
-    canvas.draw_text_custom(label, x, y, w, h, 12.5, 500, false, palette::INK.resolve(dark), AlignH::Center, AlignV::Center, false);
+    canvas.draw_text_custom(
+        label,
+        x,
+        y,
+        w,
+        h,
+        12.5,
+        500,
+        false,
+        palette::INK.resolve(dark),
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 }
 
 pub fn paint_link_button(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, label: &str, color: Rgba) {
-    canvas.draw_text(label, x, y, w, h, TypeStyle::Callout, color, AlignH::Center, AlignV::Center, false);
+    canvas.draw_text(
+        label,
+        x,
+        y,
+        w,
+        h,
+        TypeStyle::Callout,
+        color,
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 }
 
 pub fn paint_step_glyph(canvas: &Canvas, cx: f32, cy: f32, status: StepStatus, time_s: f64, dark: bool) {
@@ -266,14 +321,7 @@ pub fn paint_mic_icon(canvas: &Canvas, cx: f32, cy: f32, size: f32, color: Rgba)
     let k = size / 14.0;
     let cap_w = 4.6 * k;
     let cap_h = 7.6 * k;
-    canvas.fill_round_rect(
-        cx - cap_w / 2.0,
-        cy - 5.6 * k,
-        cap_w,
-        cap_h,
-        cap_w / 2.0,
-        color,
-    );
+    canvas.fill_round_rect(cx - cap_w / 2.0, cy - 5.6 * k, cap_w, cap_h, cap_w / 2.0, color);
     let cradle_r = 4.2 * k;
     let arc_cy = cy - 0.6 * k;
     if let Some(geo) = canvas.build_path(|pb| {
@@ -347,7 +395,11 @@ pub fn paint_segmented_track<A: Clone>(
             12.0,
             if sel { 600 } else { 400 },
             false,
-            if sel { palette::INK.resolve(dark) } else { palette::INK2.resolve(dark) },
+            if sel {
+                palette::INK.resolve(dark)
+            } else {
+                palette::INK2.resolve(dark)
+            },
             AlignH::Center,
             AlignV::Center,
             false,

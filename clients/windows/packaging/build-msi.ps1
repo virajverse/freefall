@@ -3,7 +3,7 @@
   Build the Freefall MSI for Windows x64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of freefall-windows and freefall-ui.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -44,23 +44,33 @@ $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
+$CargoTargetDir = if ($env:CARGO_TARGET_DIR) {
+  [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
+} else {
+  Join-Path $Root "clients\target"
+}
 
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
-Write-Host "1/4 client (release)"
+Write-Host "1/4 client UI and CLI (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-ui
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+$ReleaseBin = Join-Path $CargoTargetDir "release"
+foreach ($Binary in @("freefall-windows.exe", "freefall-ui.exe")) {
+  $BinaryPath = Join-Path $ReleaseBin $Binary
+  if (-not (Test-Path -LiteralPath $BinaryPath)) { throw "missing release binary: $BinaryPath" }
+  Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $Stage "bin")
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -224,6 +234,12 @@ Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Re
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+# Windows ships the same hashed local-stt runtime as the macOS app so every
+# on-device model works after install without runtime package installation.
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('local speech runtime ok')"
+if ($LASTEXITCODE -ne 0) { throw "the bundled local speech runtime does not import" }
+& $Python -I -B -c "import edge_tts, speech_recognition; print('Edge-TTS and Free Google STT ok')"
+if ($LASTEXITCODE -ne 0) { throw "the bundled Windows voice engines do not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }

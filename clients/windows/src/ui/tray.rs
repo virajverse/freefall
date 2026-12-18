@@ -5,18 +5,17 @@
 
 use freefall_client_core::buddy::BuddyState;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC, HBITMAP,
+    ReleaseDC,
+};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, WM_APP, WM_NULL,
-};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteObject, GetDC, HBITMAP, ReleaseDC,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, ICONINFO,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TrackPopupMenu, WM_APP, WM_NULL,
 };
 use windows::core::w;
 
@@ -32,6 +31,7 @@ pub enum TrayAction {
     OpenOnboarding = 1005,
     OpenDemo = 1006,
     ClearDrawings = 1007,
+    CheckUpdates = 1008,
     Quit = 1009,
 }
 
@@ -101,21 +101,45 @@ impl TrayIcon {
             };
             let _ = AppendMenuW(menu, MF_STRING, TrayAction::TogglePopover as usize, toggle_lbl);
             if busy {
-                let _ = AppendMenuW(menu, MF_STRING, TrayAction::StopActive as usize, w!("Stop Active Run (Esc × 2)"));
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    TrayAction::StopActive as usize,
+                    w!("Stop Active Run (Esc × 2)"),
+                );
             }
-            let _ = AppendMenuW(menu, MF_STRING, TrayAction::ClearDrawings as usize, w!("Clear Screen Drawings (Esc)"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayAction::ClearDrawings as usize,
+                w!("Clear Screen Drawings (Esc)"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, TrayAction::OpenHistory as usize, w!("History…"));
             let _ = AppendMenuW(menu, MF_STRING, TrayAction::OpenSettings as usize, w!("Settings…"));
+            let _ = AppendMenuW(menu, MF_STRING, TrayAction::CheckUpdates as usize, w!("Check for Updates…"));
             let _ = AppendMenuW(menu, MF_STRING, TrayAction::OpenOnboarding as usize, w!("Setup Guide…"));
-            let _ = AppendMenuW(menu, MF_STRING, TrayAction::OpenDemo as usize, w!("Buddy & Design Strip…"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayAction::OpenDemo as usize,
+                w!("Buddy & Design Strip…"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, TrayAction::Quit as usize, w!("Quit Freefall"));
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(hwnd);
-            let cmd = TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, None, hwnd, None);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                None,
+                hwnd,
+                None,
+            );
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             match cmd.0 as usize {
@@ -125,6 +149,7 @@ impl TrayIcon {
                 x if x == TrayAction::OpenHistory as usize => Some(TrayAction::OpenHistory),
                 x if x == TrayAction::OpenSettings as usize => Some(TrayAction::OpenSettings),
                 x if x == TrayAction::OpenOnboarding as usize => Some(TrayAction::OpenOnboarding),
+                x if x == TrayAction::CheckUpdates as usize => Some(TrayAction::CheckUpdates),
                 x if x == TrayAction::OpenDemo as usize => Some(TrayAction::OpenDemo),
                 x if x == TrayAction::Quit as usize => Some(TrayAction::Quit),
                 _ => None,
@@ -192,7 +217,11 @@ fn create_drop_hicon(state: BuddyState) -> Result<HICON, String> {
             if alpha > 0.01 {
                 let a = (alpha * 255.0) as u32;
                 let border = dist > -1.8;
-                let (pr, pg, pb) = if border { (255u32, 255u32, 255u32) } else { (r_c as u32, g_c as u32, b_c as u32) };
+                let (pr, pg, pb) = if border {
+                    (255u32, 255u32, 255u32)
+                } else {
+                    (r_c as u32, g_c as u32, b_c as u32)
+                };
                 let ar = (pr * a) / 255;
                 let ag = (pg * a) / 255;
                 let ab = (pb * a) / 255;

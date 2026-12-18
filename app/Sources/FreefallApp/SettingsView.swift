@@ -416,12 +416,18 @@ struct SettingsView: View {
                 Text(state.voiceEngine == .system
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+                        ? "Each reply's text goes to OpenAI and is spoken in an AI-generated voice after its transcript is checked. The talk keys or Esc stop it at once."
                         : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
-        .onAppear { microphoneList = state.microphones.inputDevices() }
+        .onAppear {
+            microphoneList = state.microphones.inputDevices()
+            if state.voiceEngine == .openai, !state.voiceName.isEmpty,
+               !SpeechSettings.cloudVoices.contains(state.voiceName) {
+                state.voiceName = "alloy"
+            }
+        }
     }
 
     @ViewState var launchAtLogin = false

@@ -129,6 +129,28 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
+/// Black out global physical-pixel rectangles in a frame before resizing or
+/// encoding. Rectangles grow outward by two pixels to cover antialiasing and
+/// rounding at a secure field's edge.
+pub fn black_out_global(img: &mut Bgra, origin: [f64; 2], rects: &[[f64; 4]]) {
+    for r in rects {
+        if !r.iter().all(|v| v.is_finite()) || r[2] <= 0.0 || r[3] <= 0.0 {
+            continue;
+        }
+        let local = [r[0] - origin[0] - 2.0, r[1] - origin[1] - 2.0, r[2] + 4.0, r[3] + 4.0];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px[..3].fill(0);
+                px[3] = 255;
+            }
+        }
+    }
+}
+
 /// Scale down to at most `max_width` wide (box filter), keeping the aspect.
 pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     if src.width <= max_width {

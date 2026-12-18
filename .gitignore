@@ -17,3 +17,6 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+
+photocraft-work/
+.freefall-speech-resolution.in

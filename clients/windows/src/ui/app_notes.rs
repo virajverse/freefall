@@ -1,54 +1,80 @@
-//! Per-app instructions editor (`%USERPROFILE%\.freefall\app-notes.json` / `freefall notes`).
-//!
-//! 1:1 port of `app/Sources/FreefallApp/AppNotesModel.swift`.
+//! Use the brain's notes command for reads and edits. It owns the config path,
+//! file locking, validation, and atomic writes shared with the CLI.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Default)]
-pub struct AppNotesStore {
-    pub notes: BTreeMap<String, Vec<String>>,
+#[derive(Debug, Clone)]
+pub enum NotesAction {
+    List,
+    Add { app: String, text: String },
+    Remove { app: String },
 }
 
-impl AppNotesStore {
-    pub fn file_path() -> PathBuf {
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        home.join(".freefall").join("app-notes.json")
-    }
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct AppNotesStore {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub app: Option<String>,
+    #[serde(rename = "apps")]
+    pub notes: BTreeMap<String, Vec<String>>,
+    pub enabled: bool,
+}
 
-    pub fn load() -> Self {
-        let p = Self::file_path();
-        let Ok(raw) = std::fs::read_to_string(&p) else {
-            return Self::default();
-        };
-        let notes = serde_json::from_str(&raw).unwrap_or_default();
-        Self { notes }
-    }
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
 
-    pub fn save(&self) -> Result<(), String> {
-        let p = Self::file_path();
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+pub fn run(python: &Path, action: &NotesAction) -> Result<AppNotesStore, String> {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B", "-m", "freefall.cli", "notes", "--json"]);
+    match action {
+        NotesAction::List => { cmd.arg("list"); }
+        NotesAction::Add { app, text } => { cmd.args(["add", "--", app, text]); }
+        NotesAction::Remove { app } => { cmd.args(["remove", "--", app]); }
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Cannot start the brain's notes command: {e}"))?;
+    let stdout = read_pipe(child.stdout.take().ok_or("Cannot read notes output.")?);
+    let stderr = read_pipe(child.stderr.take().ok_or("Cannot read notes errors.")?);
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("The brain's notes command timed out.".to_string());
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("Cannot wait for the notes command: {e}"));
+            }
         }
-        let json = serde_json::to_string_pretty(&self.notes).map_err(|e| e.to_string())?;
-        std::fs::write(&p, json).map_err(|e| e.to_string())
+    };
+    let out = stdout.join().map_err(|_| "Cannot read notes output.")?.map_err(|e| e.to_string())?;
+    let err = stderr.join().map_err(|_| "Cannot read notes errors.")?.map_err(|e| e.to_string())?;
+    let status = status?;
+    let answer: AppNotesStore = serde_json::from_slice(&out).map_err(|_| {
+        let detail: String = String::from_utf8_lossy(&err).trim().chars().take(300).collect();
+        if detail.is_empty() { "The brain returned an invalid notes response.".to_string() } else { detail }
+    })?;
+    if !status.success() && answer.ok {
+        return Err("The brain's notes command failed despite its response.".into());
     }
-
-    pub fn add_note(&mut self, app: &str, line: &str) -> Result<(), String> {
-        let app = app.trim().to_ascii_lowercase();
-        let line = line.trim();
-        if app.is_empty() || line.is_empty() {
-            return Err("App name and instruction cannot be empty.".into());
-        }
-        self.notes.entry(app).or_default().push(line.to_string());
-        self.save()
-    }
-
-    pub fn remove_app(&mut self, app: &str) -> Result<(), String> {
-        self.notes.remove(&app.trim().to_ascii_lowercase());
-        self.save()
-    }
+    Ok(answer)
 }

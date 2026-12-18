@@ -34,6 +34,7 @@ use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use super::secure_mask::SecureFieldMask;
 use crate::frame::{self, Bgra, Layer};
 use crate::winlist;
 
@@ -251,6 +252,7 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    secure_mask: SecureFieldMask,
 }
 
 impl WinCapture {
@@ -268,6 +270,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            secure_mask: SecureFieldMask::new()?,
         })
     }
 
@@ -378,10 +381,12 @@ impl Capture for WinCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let secure_rects = self.secure_mask.rects(self.target.map(|target| target.pid))?;
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            frame::black_out_global(&mut img, [plan.region[0], plan.region[1]], &secure_rects);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its
@@ -432,7 +437,8 @@ impl Capture for WinCapture {
                 keep: *part,
             })
             .collect();
-        let img = frame::composite(plan.region, &layers);
+        let mut img = frame::composite(plan.region, &layers);
+        frame::black_out_global(&mut img, [plan.region[0], plan.region[1]], &secure_rects);
         self.encode(img, Some(target))
     }
 }

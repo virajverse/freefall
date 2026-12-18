@@ -18,11 +18,10 @@ use freefall_client_core::draw_geometry::{Pt, Rect, rect_contains};
 use freefall_protocol::draw::{DrawBy, DrawEvent, DrawKind};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetWindowLongW,
-    HWND_TOPMOST, KillTimer, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos,
-    ShowWindow, WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WM_DESTROY, WM_LBUTTONDOWN,
-    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetWindowLongW, HWND_TOPMOST, KillTimer,
+    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer,
+    SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE,
+    WM_DESTROY, WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
@@ -322,7 +321,11 @@ impl OverlayManager {
                 ..Default::default()
             };
             let _ = RegisterClassW(&wc);
-            let aff = WINDOW_DISPLAY_AFFINITY(if st.visible_to_capture { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE });
+            let aff = WINDOW_DISPLAY_AFFINITY(if st.visible_to_capture {
+                WDA_NONE
+            } else {
+                WDA_EXCLUDEFROMCAPTURE
+            });
             for d in displays {
                 let bx = d.origin[0].round() as i32;
                 let by = d.origin[1].round() as i32;
@@ -476,8 +479,8 @@ fn step_overlay() {
                 && tip[0] <= bounds[0] + bounds[2] + 80.0
                 && tip[1] >= bounds[1] - 80.0
                 && tip[1] <= bounds[1] + bounds[3] + 80.0;
-            let trail_on_panel = !st.buddy.reduce_motion
-                && st.buddy.pose.trail.iter().any(|d| rect_contains(bounds, d.point));
+            let trail_on_panel =
+                !st.buddy.reduce_motion && st.buddy.pose.trail.iter().any(|d| rect_contains(bounds, d.point));
             let panel_is_blank = items.is_empty()
                 && !buddy_on_panel
                 && !trail_on_panel
@@ -496,11 +499,9 @@ fn step_overlay() {
             let hover = st.drawing.hover.clone();
             let mut panel_cards = HashMap::new();
             let mut p_rects = (None, None, None, None);
-            let _ = st.panels[idx].surface.render_and_present(
-                hwnd,
-                bounds[0] as i32,
-                bounds[1] as i32,
-                |canvas| {
+            let _ = st.panels[idx]
+                .surface
+                .render_and_present(hwnd, bounds[0] as i32, bounds[1] as i32, |canvas| {
                     panel_cards = paint_draw_layer(
                         canvas,
                         &items,
@@ -514,8 +515,7 @@ fn step_overlay() {
                         dark,
                     );
                     p_rects = paint_overlay_buddy(canvas, &st.buddy, bounds[0], bounds[1], bounds[2], bounds[3], dark);
-                },
-            );
+                });
             for (k, v) in panel_cards {
                 new_cards.insert(k, v);
             }
@@ -567,59 +567,59 @@ fn handle_click(right: bool) {
     {
         let mut st = rc.borrow_mut();
         let now = st.now_s();
-            if !right {
-                if st.stop_rect.is_some_and(|r| rect_contains(r, ptr)) {
-                    do_stop = true;
-                } else if st.cancel_rect.is_some_and(|r| rect_contains(r, ptr)) {
-                    confirm_reply = st.buddy.answer_confirm(false, None, Some(ptr), now);
-                } else if st.now_rect.is_some_and(|r| rect_contains(r, ptr)) {
-                    confirm_reply = st.buddy.answer_confirm(true, None, Some(ptr), now);
-                }
-            }
-            if !do_stop && confirm_reply.is_none() {
-                let panel_bounds: Vec<Rect> = st.panels.iter().map(|p| p.bounds).collect();
-                let find_bounds = |p: Pt| panel_bounds.iter().copied().find(|&b| rect_contains(b, p));
-                let hit = with_d2d(|ctx| {
-                    Ok(hit_test(
-                        ptr,
-                        &st.drawing.board.items,
-                        &st.drawing.card_frames,
-                        st.drawing.hover.as_deref(),
-                        now,
-                        find_bounds,
-                        |s, sz, mw| ctx.measure_text(s, sz, 600, false, mw),
-                    ))
-                })
-                .ok()
-                .flatten();
-
-                match hit {
-                    Some(DrawHit::Close(id)) | Some(DrawHit::Shape(id)) => {
-                        if right {
-                            st.drawing.clear(true);
-                        } else {
-                            st.drawing.dismiss(&id, true);
-                        }
-                    }
-                    Some(DrawHit::Card(id)) => {
-                        if let Some(&r) = st.drawing.card_frames.get(&id)
-                            && let Some(it) = st.drawing.board.items.iter().find(|i| i.id == id)
-                            && it.spec.shape == DrawShape::Answer
-                        {
-                            let copy_r = [r[0] + r[2] - 84.0, r[1] + 9.0, 48.0, 22.0];
-                            if rect_contains(copy_r, ptr) {
-                                copy_text = Some(AnswerBlock::plain(it.spec.text.as_deref().unwrap_or("")));
-                            } else {
-                                st.drawing.dismiss(&id, true);
-                            }
-                        } else {
-                            st.drawing.dismiss(&id, true);
-                        }
-                    }
-                    None => {}
-                }
+        if !right {
+            if st.stop_rect.is_some_and(|r| rect_contains(r, ptr)) {
+                do_stop = true;
+            } else if st.cancel_rect.is_some_and(|r| rect_contains(r, ptr)) {
+                confirm_reply = st.buddy.answer_confirm(false, None, Some(ptr), now);
+            } else if st.now_rect.is_some_and(|r| rect_contains(r, ptr)) {
+                confirm_reply = st.buddy.answer_confirm(true, None, Some(ptr), now);
             }
         }
+        if !do_stop && confirm_reply.is_none() {
+            let panel_bounds: Vec<Rect> = st.panels.iter().map(|p| p.bounds).collect();
+            let find_bounds = |p: Pt| panel_bounds.iter().copied().find(|&b| rect_contains(b, p));
+            let hit = with_d2d(|ctx| {
+                Ok(hit_test(
+                    ptr,
+                    &st.drawing.board.items,
+                    &st.drawing.card_frames,
+                    st.drawing.hover.as_deref(),
+                    now,
+                    find_bounds,
+                    |s, sz, mw| ctx.measure_text(s, sz, 600, false, mw),
+                ))
+            })
+            .ok()
+            .flatten();
+
+            match hit {
+                Some(DrawHit::Close(id)) | Some(DrawHit::Shape(id)) => {
+                    if right {
+                        st.drawing.clear(true);
+                    } else {
+                        st.drawing.dismiss(&id, true);
+                    }
+                }
+                Some(DrawHit::Card(id)) => {
+                    if let Some(&r) = st.drawing.card_frames.get(&id)
+                        && let Some(it) = st.drawing.board.items.iter().find(|i| i.id == id)
+                        && it.spec.shape == DrawShape::Answer
+                    {
+                        let copy_r = [r[0] + r[2] - 84.0, r[1] + 9.0, 48.0, 22.0];
+                        if rect_contains(copy_r, ptr) {
+                            copy_text = Some(AnswerBlock::plain(it.spec.text.as_deref().unwrap_or("")));
+                        } else {
+                            st.drawing.dismiss(&id, true);
+                        }
+                    } else {
+                        st.drawing.dismiss(&id, true);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
 
     let (stop_cb, confirm_cb, copy_cb) = {
         let mut st = rc.borrow_mut();

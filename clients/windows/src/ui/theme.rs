@@ -257,7 +257,9 @@ pub fn reduce_motion() -> bool {
     if std::env::var_os("FREEFALL_REDUCE_MOTION").is_some_and(|v| v == "1") {
         return true;
     }
-    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
 
     let mut anim: i32 = 1;
     // SAFETY: writes an i32 boolean into `anim`.

@@ -69,6 +69,36 @@ pub struct UserEvent {
     /// The tag the OS reports for the event (`EVENT_TAG` for agent input).
     pub tag: i64,
     pub t: f64,
+    /// Screen-space pointer location for motion tolerance; absent on platforms
+    /// whose event source cannot provide coordinates.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerTolerance {
+    Sensitive,
+    #[default]
+    Standard,
+    Assistive,
+}
+
+impl PointerTolerance {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "sensitive" => Self::Sensitive,
+            "assistive" => Self::Assistive,
+            _ => Self::Standard,
+        }
+    }
+
+    fn motion_rule(self) -> (usize, f64, f64) {
+        match self {
+            Self::Sensitive => (2, 0.25, 0.0),
+            Self::Standard => (3, 0.25, 0.0),
+            Self::Assistive => (3, 0.5, 48.0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,15 +113,26 @@ pub enum Decision {
 #[derive(Debug, Clone, Default)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
-    moves: Vec<f64>,
+    move_threshold: usize,
+    move_window: f64,
+    min_travel: f64,
+    moves: Vec<(f64, Option<f64>, Option<f64>)>,
 }
 
 impl InputArbiter {
     pub fn new() -> Self {
         InputArbiter {
             kill: KillSwitch::new(),
+            move_threshold: 3,
+            move_window: 0.25,
+            min_travel: 0.0,
             moves: Vec::new(),
         }
+    }
+
+    pub fn apply_pointer_tolerance(&mut self, tolerance: PointerTolerance) {
+        (self.move_threshold, self.move_window, self.min_travel) = tolerance.motion_rule();
+        self.moves.clear();
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
@@ -113,12 +154,19 @@ impl InputArbiter {
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
             UserEventKind::MouseMove => {
-                self.moves.retain(|t| e.t - t <= 0.25);
-                self.moves.push(e.t);
-                if self.moves.len() >= 3 {
-                    Decision::Interrupt
-                } else {
+                self.moves.retain(|(t, _, _)| e.t >= *t && e.t - *t <= self.move_window);
+                self.moves.push((e.t, e.x, e.y));
+                if self.moves.len() < self.move_threshold {
+                    return Decision::Ignore;
+                }
+                if self.min_travel > 0.0
+                    && let Some((_, Some(ax), Some(ay))) = self.moves.first()
+                    && let (Some(bx), Some(by)) = (e.x, e.y)
+                    && ((bx - ax).hypot(by - ay)) < self.min_travel
+                {
                     Decision::Ignore
+                } else {
+                    Decision::Interrupt
                 }
             }
             UserEventKind::KeyUp | UserEventKind::MouseUp => Decision::Ignore,
@@ -167,6 +215,8 @@ mod tests {
             kind: UserEventKind::KeyDown { escape },
             tag: 0,
             t,
+            x: None,
+            y: None,
         }
     }
 
@@ -186,6 +236,8 @@ mod tests {
             kind: UserEventKind::MouseDown,
             tag: EVENT_TAG,
             t: 0.0,
+            x: None,
+            y: None,
         };
         assert_eq!(a.observe(ours, true), Decision::Ignore);
         assert_eq!(
@@ -193,7 +245,9 @@ mod tests {
                 UserEvent {
                     kind: UserEventKind::MouseDown,
                     tag: 0,
-                    t: 0.1
+                    t: 0.1,
+                    x: None,
+                    y: None,
                 },
                 true
             ),
@@ -204,6 +258,8 @@ mod tests {
             kind: UserEventKind::MouseMove,
             tag: 0,
             t,
+            x: None,
+            y: None,
         };
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);

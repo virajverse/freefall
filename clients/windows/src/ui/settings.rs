@@ -7,51 +7,50 @@
 use std::cell::RefCell;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBRUSH, HFONT, HDC, InvalidateRect,
-    PAINTSTRUCT, SetBkColor, SetTextColor,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, HBRUSH, HDC, HFONT, InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetWindowTextW,
-    HMENU, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW,
-    ShowWindow, WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT,
-    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetWindowTextW, HMENU, MB_DEFBUTTON2,
+    MB_ICONINFORMATION, MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos,
+    SetWindowTextW, ShowWindow, WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
-use super::app_notes::AppNotesStore;
+use super::app_notes::{AppNotesStore, NotesAction};
 use super::app_picker::list_shareable_apps;
 use super::chatgpt_plan::probe_agent_clis;
 use super::components::{
-    HitList, paint_canopy_switch, paint_close_icon, paint_pill_chip, paint_play_icon,
-    paint_primary_button, paint_secondary_button, paint_segmented_track,
+    HitList, paint_canopy_switch, paint_close_icon, paint_pill_chip, paint_play_icon, paint_primary_button,
+    paint_secondary_button, paint_segmented_track,
 };
 use super::d2d::{
-    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, rgba_to_colorref,
-    set_edit_cue_banner, style_window_frame, window_outer_size, with_d2d, work_area,
+    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, rgba_to_colorref, set_edit_cue_banner,
+    style_window_frame, window_outer_size, with_d2d, work_area,
 };
 use super::dpapi_keys::{
-    CUSTOM_ENV_PREFIX, KEY_ENVS, KeyStore, default_base_url, is_valid_env_name, validate_base_url,
-    vendor_env_name,
+    CUSTOM_ENV_PREFIX, KEY_ENVS, KeyStore, default_base_url, is_valid_env_name, validate_base_url, vendor_env_name,
 };
 use super::session_bridge::find_python_for_brain;
 use super::shortcut_recorder::ShortcutRecorder;
 use super::speech_model::{SpeechModelStatus, run_speech_model_action, speech_model_status};
 use super::state::{
-    CaptureScopeMode, DEFAULT_PROVIDER_SPEC, DEFAULT_STT_SPEC, DEFAULT_TTS_SERVER_URL,
-    DEFAULT_TTS_VOICE, Settings, set_active_theme_mode, split_provider_spec,
+    CaptureScopeMode, DEFAULT_PROVIDER_SPEC, DEFAULT_STT_SPEC, DEFAULT_TTS_SERVER_URL, DEFAULT_TTS_VOICE, Settings,
+    set_active_theme_mode, split_provider_spec,
 };
 use super::theme::{Rgba, TypeStyle, palette, radius, resolve_dark};
-use super::tts_win::{TtsStatus, install_edge_tts, test_speak, tts_status};
-use super::updater::{UpdateStatus, check_for_updates};
+use super::tts_win::{TtsStatus, install_edge_tts, system_voices, test_speak, tts_status};
+use super::updater::{UpdateStatus, VerifiedUpdate, check_for_updates, download_update, install_update};
 
 const MODEL_INPUT_ID: usize = 6001;
 const URL_INPUT_ID: usize = 6002;
@@ -67,9 +66,41 @@ const TTS_URL_INPUT_ID: usize = 6010;
 const WM_TTS_ASYNC_DONE: u32 = WM_APP + 241;
 const WM_VOICE_STATUS_DONE: u32 = WM_APP + 242;
 const WM_MODELS_DONE: u32 = WM_APP + 243;
+const WM_UPDATE_DONE: u32 = WM_APP + 244;
+const WM_NOTES_DONE: u32 = WM_APP + 245;
 static PENDING_TTS_NOTE: Mutex<Option<String>> = Mutex::new(None);
-static PENDING_VOICE_STATUS: Mutex<Option<(TtsStatus, SpeechModelStatus)>> = Mutex::new(None);
+static PENDING_VOICE_STATUS: Mutex<Option<(TtsStatus, SpeechModelStatus, Vec<(String, String)>)>> = Mutex::new(None);
 static PENDING_MODELS: Mutex<Option<(bool, DiscoveredCatalog)>> = Mutex::new(None);
+static PENDING_UPDATE: Mutex<Option<Result<VerifiedUpdate, String>>> = Mutex::new(None);
+static NEXT_NOTES_REQUEST: AtomicUsize = AtomicUsize::new(1);
+static PENDING_NOTES: Mutex<Vec<(usize, NotesAction, Result<AppNotesStore, String>)>> = Mutex::new(Vec::new());
+
+fn start_notes_request(hwnd: HWND, action: NotesAction) -> usize {
+    let id = NEXT_NOTES_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let result = find_python_for_brain()
+            .ok_or_else(|| "The Freefall brain was not found; set it up before editing notes.".to_string())
+            .and_then(|python| super::app_notes::run(&python, &action));
+        if let Ok(mut pending) = PENDING_NOTES.lock() {
+            pending.push((id, action, result));
+        }
+        let posted = unsafe { PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_NOTES_DONE, WPARAM(id), LPARAM(0)) };
+        if posted.is_err() && let Ok(mut pending) = PENDING_NOTES.lock() {
+            pending.retain(|(request, _, _)| *request != id);
+        }
+    });
+    id
+}
+
+fn refresh_notes(hwnd: HWND) {
+    SET.with(|cell| {
+        if let Some(ref mut st) = *cell.borrow_mut() && st.notes_request == 0 {
+            st.notes_msg = "Loading notes…".into();
+            st.notes_request = start_notes_request(hwnd, NotesAction::List);
+        }
+    });
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -198,12 +229,18 @@ fn refresh_voice_statuses_async(hwnd: HWND) {
         let ts = tts_status();
         let py = find_python_for_brain();
         let ss = speech_model_status(py.as_deref());
+        let voices = system_voices();
         if let Ok(mut g) = PENDING_VOICE_STATUS.lock() {
-            *g = Some((ts, ss));
+            *g = Some((ts, ss, voices));
         }
         if hwnd_raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_VOICE_STATUS_DONE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_raw as *mut _)),
+                    WM_VOICE_STATUS_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     });
@@ -211,6 +248,7 @@ fn refresh_voice_statuses_async(hwnd: HWND) {
 
 const CUSTOM_VENDOR_ID: &str = "__custom__";
 const EM_SETPASSWORDCHAR: u32 = 0x00CC;
+const EM_SETCUEBANNER: u32 = 0x1501;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -221,13 +259,17 @@ pub enum SettingsTab {
     Drawings,
     VoiceShortcuts,
     NotesUpdates,
+    About,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SetHit {
     Tab(SettingsTab),
     ToggleAutoStart,
-    ToggleUpdateDaily,
+    ToggleLaunchAtLogin,
+    CycleMicrophone,
+    CyclePointerTolerance,
+    SetActionPace(String),
     CycleTheme,
     ToggleConfirmRisky,
     CycleCountdown,
@@ -254,36 +296,48 @@ enum SetHit {
     ToggleShowBuddy,
     ToggleFollowCursor,
     ToggleDrawingOn,
+    ToggleDrawingsVisible,
     ToggleSeeFreefall,
     SetBuddySpeed(String),
     ToggleVoiceOn,
     SelectSttPreset(String),
     ApplySttSpec,
     SelectSttLang(String),
+    ToggleSttLangDropdown,
+    CloseSttLangDropdown,
     OpenSttKey(String),
     SelectTtsEngine(String),
     SelectTtsVoice(String),
+    PreviousSystemVoicePage,
+    NextSystemVoicePage,
     ApplyVoiceSpec,
     SetTtsRate(String),
     ApplyTtsServerUrl,
     TestTtsVoice,
     SetupTts,
     ToggleMemory,
+    ClearMemory,
     RecordOpenHotkey,
     RecordTalkHotkey,
     ResetHotkeys,
-    InstallSpeechModel,
+    RecordStopHotkey,
+    InstallSpeechModel(String),
     AddAppNote,
     RemoveAppNote(String),
+    NotesPagePrevious,
+    NotesPageNext,
     CheckUpdates,
     OpenReleases,
     RefreshClis,
     UseChatGptPlan,
+    RunOnboarding,
 }
 
 pub struct SettingsCallbacks {
     pub on_changed: Box<dyn FnMut(Settings)>,
     pub on_request_drive_consent: Box<dyn FnMut()>,
+    pub on_clear_memory: Box<dyn FnMut() -> Result<(), String>>,
+    pub on_run_onboarding: Box<dyn FnMut()>,
 }
 
 struct SettingsUi {
@@ -308,15 +362,23 @@ struct SettingsUi {
     key_note: String,
     brain_note: String,
     speech_note: String,
+    login_note: String,
+    memory_note: String,
     notes_msg: String,
     recorder: ShortcutRecorder,
     tts_status: TtsStatus,
+    system_voices: Vec<(String, String)>,
+    system_voice_page: usize,
     speech_status: SpeechModelStatus,
     update_status: UpdateStatus,
     cli_summary: Vec<String>,
     notes_store: AppNotesStore,
+    notes_request: usize,
+    notes_page: usize,
+    notes_loaded: bool,
     catalog: Option<DiscoveredCatalog>,
     dropdown_open: bool,
+    stt_language_dropdown_open: bool,
     model_loading: bool,
     model_free_only: bool,
     model_role_filter: ModelRoleFilter,
@@ -324,6 +386,15 @@ struct SettingsUi {
     hovered: Option<SetHit>,
     hits: HitList<SetHit>,
     cb: Option<SettingsCallbacks>,
+}
+
+enum UpdateAction {
+    Download {
+        python: Option<PathBuf>,
+        current: String,
+        version: String,
+    },
+    Install(VerifiedUpdate),
 }
 
 thread_local! {
@@ -363,16 +434,17 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
             populate_voice_fields(st);
             let want_voice = st.tab == SettingsTab::VoiceShortcuts;
             let want_models = st.tab == SettingsTab::BrainKeys;
+            let want_notes = st.tab == SettingsTab::NotesUpdates;
             let m_vendor = url_vendor_for_ui(&st.settings.provider, &st.selected_vendor);
             let m_url = read_edit_string(st.url_edit);
             let m_free = st.model_free_only;
             let dark = resolve_dark(st.settings.theme_mode());
-            Some((st.hwnd, dark, want_voice, want_models, m_vendor, m_url, m_free))
+            Some((st.hwnd, dark, want_voice, want_models, want_notes, m_vendor, m_url, m_free))
         } else {
             None
         }
     });
-    if let Some((hwnd, dark, want_voice, want_models, m_vendor, m_url, m_free)) = existing {
+    if let Some((hwnd, dark, want_voice, want_models, want_notes, m_vendor, m_url, m_free)) = existing {
         SET.with(|c| {
             if let Some(ref st) = *c.borrow() {
                 sync_child_controls(st);
@@ -390,156 +462,310 @@ pub fn open_settings_at(settings: Settings, initial_tab: Option<SettingsTab>, cb
         if want_models {
             fetch_models_async(hwnd, m_vendor, m_url, m_free, false);
         }
+        if want_notes { refresh_notes(hwnd); }
+        apply_pending_update();
         return;
     }
-    SET.with(|c| {
-        unsafe {
-            let class = w!("FreefallSettings");
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(settings_wndproc),
-                lpszClassName: class,
-                ..Default::default()
+    SET.with(|c| unsafe {
+        let class = w!("FreefallSettings");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(settings_wndproc),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | WS_CLIPCHILDREN;
+        let ex = WINDOW_EX_STYLE(0);
+        let wa = work_area();
+        let cw = 820.min((wa.right - wa.left - 32).max(740));
+        let ch = 684.min((wa.bottom - wa.top - 48).max(590));
+        let (w, h) = window_outer_size(cw, ch, style, ex);
+        let px = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
+        let py = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
+        if let Ok(hwnd) = CreateWindowExW(
+            ex,
+            class,
+            w!("Freefall Settings"),
+            style,
+            px,
+            py,
+            w,
+            h,
+            None,
+            None,
+            None,
+            None,
+        ) {
+            let dark = resolve_dark(settings.theme_mode());
+            style_window_frame(hwnd, dark);
+            apply_window_icon(hwnd);
+            let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
+
+            let edit_font = CreateFontW(
+                -13,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                FONT_CHARSET(0),
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                FONT_QUALITY(0),
+                0,
+                w!("Segoe UI"),
+            );
+
+            let mk_edit = |id: usize, extra: u32, cue: &str| -> HWND {
+                let eh = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("EDIT"),
+                    w!(""),
+                    WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | extra),
+                    0,
+                    0,
+                    100,
+                    22,
+                    Some(hwnd),
+                    Some(HMENU(id as isize as *mut _)),
+                    None,
+                    None,
+                )
+                .unwrap_or_default();
+                SendMessageW(eh, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+                set_edit_cue_banner(eh, cue);
+                let _ = ShowWindow(eh, SW_HIDE);
+                eh
             };
-            let _ = RegisterClassW(&wc);
-            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | WS_CLIPCHILDREN;
-            let ex = WINDOW_EX_STYLE(0);
-            let wa = work_area();
-            let cw = 820.min((wa.right - wa.left - 32).max(740));
-            let ch = 684.min((wa.bottom - wa.top - 48).max(590));
-            let (w, h) = window_outer_size(cw, ch, style, ex);
-            let px = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
-            let py = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
-            if let Ok(hwnd) = CreateWindowExW(
-                ex,
-                class,
-                w!("Freefall Settings"),
-                style,
-                px,
-                py,
-                w,
-                h,
-                None,
-                None,
-                None,
-                None,
-            ) {
-                let dark = resolve_dark(settings.theme_mode());
-                style_window_frame(hwnd, dark);
-                apply_window_icon(hwnd);
-                let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
 
-                let edit_font = CreateFontW(
-                    -13,
-                    0,
-                    0,
-                    0,
-                    400,
-                    0,
-                    0,
-                    0,
-                    FONT_CHARSET(0),
-                    FONT_OUTPUT_PRECISION(0),
-                    FONT_CLIP_PRECISION(0),
-                    FONT_QUALITY(0),
-                    0,
-                    w!("Segoe UI"),
+            let model_edit = mk_edit(MODEL_INPUT_ID, 0, "vendor:model (e.g. openai-compatible:gpt-4o)");
+            let url_edit = mk_edit(URL_INPUT_ID, 0, "Custom https://.../v1 or http://localhost:.../v1");
+            let brain_edit = mk_edit(BRAIN_INPUT_ID, 0, super::state::DEFAULT_UI_BRAIN_URL);
+            let key_edit = mk_edit(KEY_INPUT_ID, ES_PASSWORD as u32, "Paste secret API key…");
+            let custom_env_edit = mk_edit(CUSTOM_ENV_INPUT_ID, 0, "Env var (e.g. GROQ_API_KEY)");
+            let note_app_edit = mk_edit(NOTE_APP_INPUT_ID, 0, "App exe (e.g. notepad)");
+            let note_text_edit = mk_edit(NOTE_TEXT_INPUT_ID, 0, "Instruction for this app…");
+            let stt_edit = mk_edit(STT_INPUT_ID, 0, "groq:whisper-large-v3-turbo");
+            let voice_edit = mk_edit(VOICE_INPUT_ID, 0, "en-US-ChristopherNeural");
+            let tts_url_edit = mk_edit(TTS_URL_INPUT_ID, 0, "http://127.0.0.1:5050");
+
+            let brush_light = CreateSolidBrush(rgba_to_colorref(palette::SURFACE_SUNKEN.resolve(false)));
+            let brush_dark = CreateSolidBrush(rgba_to_colorref(palette::SURFACE_SUNKEN.resolve(true)));
+
+            let init_vendor = vendor_for_provider(&settings.provider);
+            let ui = SettingsUi {
+                hwnd,
+                model_edit,
+                url_edit,
+                brain_edit,
+                key_edit,
+                custom_env_edit,
+                note_app_edit,
+                note_text_edit,
+                stt_edit,
+                voice_edit,
+                tts_url_edit,
+                edit_font,
+                brush_light,
+                brush_dark,
+                tab: initial_tab.unwrap_or(SettingsTab::General),
+                settings,
+                selected_vendor: init_vendor,
+                show_key: false,
+                key_note: String::new(),
+                brain_note: String::new(),
+                speech_note: String::new(),
+                login_note: String::new(),
+                memory_note: String::new(),
+                notes_msg: String::new(),
+                recorder: ShortcutRecorder::default(),
+                tts_status: TtsStatus::default(),
+                system_voices: Vec::new(),
+                system_voice_page: 0,
+                speech_status: SpeechModelStatus::default(),
+                update_status: UpdateStatus::default(),
+                cli_summary: Vec::new(),
+                notes_store: AppNotesStore::default(),
+                notes_request: 0,
+                notes_page: 0,
+                notes_loaded: false,
+                catalog: None,
+                dropdown_open: false,
+                stt_language_dropdown_open: false,
+                model_loading: false,
+                model_free_only: true,
+                model_role_filter: ModelRoleFilter::All,
+                dropdown_scroll: 0,
+                hovered: None,
+                hits: HitList::default(),
+                cb: cb_opt.take(),
+            };
+            populate_brain_fields(&ui);
+            populate_voice_fields(&ui);
+            let want_voice_refresh = ui.tab == SettingsTab::VoiceShortcuts;
+            let want_models_refresh = ui.tab == SettingsTab::BrainKeys;
+            let want_notes_refresh = ui.tab == SettingsTab::NotesUpdates;
+            let m_vendor = url_vendor_for_ui(&ui.settings.provider, &ui.selected_vendor);
+            let m_url = read_edit_string(ui.url_edit);
+            sync_child_controls(&ui);
+            *c.borrow_mut() = Some(ui);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            if want_voice_refresh {
+                refresh_voice_statuses_async(hwnd);
+            }
+            if want_models_refresh {
+                fetch_models_async(hwnd, m_vendor, m_url, true, false);
+            }
+            if want_notes_refresh { refresh_notes(hwnd); }
+        }
+    });
+    apply_pending_update();
+}
+
+fn apply_pending_update() {
+    let result = PENDING_UPDATE.lock().ok().and_then(|mut pending| pending.take());
+    let Some(result) = result else {
+        return;
+    };
+    let hwnd = SET.with(|c| {
+        let mut borrow = c.borrow_mut();
+        let Some(ref mut st) = *borrow else {
+            return None;
+        };
+        st.update_status.downloading = false;
+        match result {
+            Ok(update) => {
+                st.update_status.note = format!(
+                    "Freefall {} is downloaded and hash-verified. Click Install to verify its Windows signature and install.",
+                    update.version
                 );
+                st.update_status.verified = Some(update);
+            }
+            Err(e) => {
+                st.update_status.note = format!("Update download failed: {e}");
+                st.update_status.verified = None;
+            }
+        }
+        Some(st.hwnd)
+    });
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
 
-                let mk_edit = |id: usize, extra: u32, cue: &str| -> HWND {
-                    let eh = CreateWindowExW(
-                        WINDOW_EX_STYLE(0),
-                        w!("EDIT"),
-                        w!(""),
-                        WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | extra),
-                        0,
-                        0,
-                        100,
-                        22,
-                        Some(hwnd),
-                        Some(HMENU(id as isize as *mut _)),
-                        None,
-                        None,
-                    )
-                    .unwrap_or_default();
-                    SendMessageW(eh, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
-                    set_edit_cue_banner(eh, cue);
-                    let _ = ShowWindow(eh, SW_HIDE);
-                    eh
-                };
+fn confirm_update(hwnd: HWND, prompt: &str) -> bool {
+    let mut wide: Vec<u16> = prompt.encode_utf16().collect();
+    wide.push(0);
+    unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            PCWSTR(wide.as_ptr()),
+            w!("Freefall Update"),
+            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
+        )
+        .0 == 6 // IDYES
+    }
+}
 
-                let model_edit = mk_edit(MODEL_INPUT_ID, 0, "vendor:model (e.g. openai-compatible:gpt-4o)");
-                let url_edit = mk_edit(URL_INPUT_ID, 0, "Custom https://.../v1 or http://localhost:.../v1");
-                let brain_edit = mk_edit(BRAIN_INPUT_ID, 0, super::state::DEFAULT_UI_BRAIN_URL);
-                let key_edit = mk_edit(KEY_INPUT_ID, ES_PASSWORD as u32, "Paste secret API key…");
-                let custom_env_edit = mk_edit(CUSTOM_ENV_INPUT_ID, 0, "Env var (e.g. GROQ_API_KEY)");
-                let note_app_edit = mk_edit(NOTE_APP_INPUT_ID, 0, "App exe (e.g. notepad)");
-                let note_text_edit = mk_edit(NOTE_TEXT_INPUT_ID, 0, "Instruction for this app…");
-                let stt_edit = mk_edit(STT_INPUT_ID, 0, "groq:whisper-large-v3-turbo");
-                let voice_edit = mk_edit(VOICE_INPUT_ID, 0, "en-US-ChristopherNeural");
-                let tts_url_edit = mk_edit(TTS_URL_INPUT_ID, 0, "http://127.0.0.1:5050");
-
-                let brush_light = CreateSolidBrush(rgba_to_colorref(palette::SURFACE_SUNKEN.resolve(false)));
-                let brush_dark = CreateSolidBrush(rgba_to_colorref(palette::SURFACE_SUNKEN.resolve(true)));
-
-                let init_vendor = vendor_for_provider(&settings.provider);
-                let ui = SettingsUi {
-                    hwnd,
-                    model_edit,
-                    url_edit,
-                    brain_edit,
-                    key_edit,
-                    custom_env_edit,
-                    note_app_edit,
-                    note_text_edit,
-                    stt_edit,
-                    voice_edit,
-                    tts_url_edit,
-                    edit_font,
-                    brush_light,
-                    brush_dark,
-                    tab: initial_tab.unwrap_or(SettingsTab::General),
-                    settings,
-                    selected_vendor: init_vendor,
-                    show_key: false,
-                    key_note: String::new(),
-                    brain_note: String::new(),
-                    speech_note: String::new(),
-                    notes_msg: String::new(),
-                    recorder: ShortcutRecorder::default(),
-                    tts_status: TtsStatus::default(),
-                    speech_status: SpeechModelStatus::default(),
-                    update_status: UpdateStatus::default(),
-                    cli_summary: Vec::new(),
-                    notes_store: AppNotesStore::load(),
-                    catalog: None,
-                    dropdown_open: false,
-                    model_loading: false,
-                    model_free_only: true,
-                    model_role_filter: ModelRoleFilter::All,
-                    dropdown_scroll: 0,
-                    hovered: None,
-                    hits: HitList::default(),
-                    cb: cb_opt.take(),
-                };
-                populate_brain_fields(&ui);
-                populate_voice_fields(&ui);
-                let want_voice_refresh = ui.tab == SettingsTab::VoiceShortcuts;
-                let want_models_refresh = ui.tab == SettingsTab::BrainKeys;
-                let m_vendor = url_vendor_for_ui(&ui.settings.provider, &ui.selected_vendor);
-                let m_url = read_edit_string(ui.url_edit);
-                sync_child_controls(&ui);
-                *c.borrow_mut() = Some(ui);
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(hwnd);
-                if want_voice_refresh {
-                    refresh_voice_statuses_async(hwnd);
+fn run_update_action(hwnd: HWND, action: UpdateAction) {
+    match action {
+        UpdateAction::Download {
+            python,
+            current,
+            version,
+        } => {
+            if !confirm_update(
+                hwnd,
+                &format!(
+                    "Download Freefall {version} from the signed release feed? The installer will be checked before it can run."
+                ),
+            ) {
+                return;
+            }
+            SET.with(|c| {
+                if let Some(ref mut st) = *c.borrow_mut() {
+                    st.update_status.downloading = true;
+                    st.update_status.note = format!("Downloading and verifying Freefall {version}…");
                 }
-                if want_models_refresh {
-                    fetch_models_async(hwnd, m_vendor, m_url, true, false);
+            });
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            let hwnd_raw = hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let result = download_update(python.as_deref(), &current, &version);
+                if let Ok(mut pending) = PENDING_UPDATE.lock() {
+                    *pending = Some(result);
+                }
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_UPDATE_DONE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            });
+        }
+        UpdateAction::Install(update) => {
+            if !confirm_update(
+                hwnd,
+                &format!(
+                    "Install the verified Freefall {} MSI? Freefall will close and Windows may ask for administrator approval.",
+                    update.version
+                ),
+            ) {
+                return;
+            }
+            match install_update(&update, hwnd) {
+                Ok(()) => unsafe { PostQuitMessage(0) },
+                Err(e) => {
+                    SET.with(|c| {
+                        if let Some(ref mut st) = *c.borrow_mut() {
+                            st.update_status.note = format!("Update install failed: {e}");
+                            st.update_status.verified = None;
+                        }
+                    });
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                 }
             }
         }
-    });
+    }
+}
+
+fn known_provider_vendor(v: &str) -> bool {
+    KEY_ENVS.iter().any(|(k, _, _)| *k == v)
+        || matches!(
+            v,
+            "claude" | "google" | "lmstudio" | "vllm" | "ollama" | "fake" | "demo" | "chatgpt" | "codex"
+        )
+}
+
+/// Accept both `vendor:model` and a bare model id. A bare id (or a model id
+/// that itself contains ':', like `qwen/model:free`) uses the current provider
+/// vendor, so Custom URL users can paste the model name from their API.
+fn normalize_model_spec(input: &str, current_provider: &str, selected_vendor: &str) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((v, m)) = s.split_once(':') {
+        let v = v.trim();
+        let m = m.trim();
+        if !m.is_empty() && known_provider_vendor(&v.to_ascii_lowercase()) {
+            let v = if v.eq_ignore_ascii_case("openai-compatible") { "openai-compatible" } else { v };
+            return Some(format!("{v}:{m}"));
+        }
+    }
+    let mut vendor = url_vendor_for_ui(current_provider, selected_vendor);
+    if matches!(vendor.as_str(), "" | "fake" | "chatgpt" | "codex") {
+        vendor = "openai-compatible".into();
+    }
+    Some(format!("{vendor}:{s}"))
 }
 
 fn vendor_for_provider(spec: &str) -> String {
@@ -551,6 +777,8 @@ fn vendor_for_provider(spec: &str) -> String {
         "claude" => "anthropic".into(),
         "google" => "gemini".into(),
         "lmstudio" | "vllm" => "openai-compatible".into(),
+        "ollama" | "fake" | "demo" => v.into(),
+        "chatgpt" | "codex" => "openrouter".into(),
         _ => "openrouter".into(),
     }
 }
@@ -615,8 +843,12 @@ fn populate_voice_fields(st: &SettingsUi) {
     };
     set_edit_string(st.stt_edit, stt);
 
-    let voice = if st.settings.tts_voice.trim().is_empty() {
-        DEFAULT_TTS_VOICE
+    let voice = if st.settings.tts_voice.trim().is_empty() && st.settings.tts_engine != "system" {
+        if st.settings.tts_engine == "openai" {
+            "alloy"
+        } else {
+            DEFAULT_TTS_VOICE
+        }
     } else {
         st.settings.tts_voice.as_str()
     };
@@ -660,6 +892,24 @@ fn sync_child_controls(st: &SettingsUi) {
         // Card 2 in BrainKeys (y=300..532)
         move_edit(st.custom_env_edit, x + 140, 417, 188, 18, show_custom_env);
         move_edit(st.key_edit, x + 24, 453, rw - 270, 18, is_brain && !hide_for_dd);
+        if is_brain {
+            // Tell the user which variable the key is saved for (changes with the chip).
+            let cue = if st.selected_vendor == CUSTOM_VENDOR_ID {
+                format!("Paste key for the custom env var (applies after Save Key)")
+            } else {
+                match vendor_env_name(&st.selected_vendor) {
+                    Some(env) => format!("Paste {} key here", env),
+                    None => "Paste API key here".to_string(),
+                }
+            };
+            let cue_w: Vec<u16> = cue.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = SendMessageW(
+                st.key_edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue_w.as_ptr() as isize)),
+            );
+        }
 
         // VoiceShortcuts edits
         move_edit(st.stt_edit, x + 92, 179, rw - 196, 18, is_voice);
@@ -700,6 +950,7 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
             (SettingsTab::Drawings, "Drawings & Buddy"),
             (SettingsTab::VoiceShortcuts, "Voice & Shortcuts"),
             (SettingsTab::NotesUpdates, "Notes & Updates"),
+            (SettingsTab::About, "About"),
         ];
         for (i, (tab, name)) in tabs.iter().enumerate() {
             let ty = 22.0 + i as f32 * 38.0;
@@ -726,9 +977,56 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 y += 54.0;
                 row_switch(canvas, x, y, rw, "Start brain automatically", "Launches freefall serve on loopback with DPAPI keys", st.settings.auto_start_brain, dark, &mut st.hits, SetHit::ToggleAutoStart);
                 y += 66.0;
-                row_switch(canvas, x, y, rw, "Remember task context", "Keep recent tasks for follow-ups in this session", st.settings.memory_enabled, dark, &mut st.hits, SetHit::ToggleMemory);
+                canvas.fill_round_rect(x, y, rw, 54.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
+                canvas.draw_text("Remember task context", x + 16.0, y + 9.0, rw - 224.0, 18.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text("Recent tasks and stated preferences stay on this PC", x + 16.0, y + 29.0, rw - 224.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                let clear_hov = st.hovered == Some(SetHit::ClearMemory);
+                paint_secondary_button(canvas, x + rw - 190.0, y + 13.0, 82.0, 28.0, "Clear", clear_hov, dark);
+                st.hits.push(x + rw - 190.0, y + 13.0, 82.0, 28.0, SetHit::ClearMemory);
+                let sw = paint_canopy_switch(canvas, x + rw - 48.0, y + 17.0, st.settings.memory_enabled, dark);
+                st.hits.push(sw[0], sw[1], sw[2], sw[3], SetHit::ToggleMemory);
+                if !st.memory_note.is_empty() {
+                    canvas.draw_text(
+                        &st.memory_note,
+                        x + 16.0,
+                        y + 42.0,
+                        rw - 32.0,
+                        12.0,
+                        TypeStyle::Caption,
+                        palette::LANDED.resolve(dark),
+                        AlignH::Left,
+                        AlignV::Center,
+                        true,
+                    );
+                }
                 y += 66.0;
-                row_switch(canvas, x, y, rw, "Check for updates daily", "Tells you when a newer signed MSI is out", st.settings.update_daily, dark, &mut st.hits, SetHit::ToggleUpdateDaily);
+                let mic_devices = super::audio_win::microphones();
+                let mic_label = microphone_label(st.settings.microphone_device, &mic_devices);
+                row_button(canvas, x, y, rw, "Microphone", &mic_label, st.hovered == Some(SetHit::CycleMicrophone), dark, &mut st.hits, SetHit::CycleMicrophone);
+                y += 54.0;
+                canvas.draw_text("Action pacing", x, y, 180.0, 22.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                y += 24.0;
+                let pace = match st.settings.speed_settle {
+                    v if v <= 0.25 => 0,
+                    v if v >= 0.75 => 2,
+                    _ => 1,
+                };
+                let pace_ids = ["careful", "normal", "fast"];
+                paint_segmented_track(
+                    canvas,
+                    x,
+                    y,
+                    288.0,
+                    30.0,
+                    &["Careful", "Normal", "Fast"],
+                    Some(pace),
+                    dark,
+                    &mut st.hits,
+                    |idx| SetHit::SetActionPace(pace_ids[idx].into()),
+                );
+                canvas.draw_text("Careful waits 500 ms after each action; Fast adds no wait.", x, y + 34.0, rw, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                y += 64.0;
+                row_button(canvas, x, y, rw, "Onboarding", "Run setup again", st.hovered == Some(SetHit::RunOnboarding), dark, &mut st.hits, SetHit::RunOnboarding);
             }
             SettingsTab::Safety => {
                 header(canvas, x, &mut y, "Safety & Modes", dark);
@@ -740,6 +1038,32 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 y += 66.0;
                 canvas.fill_round_rect(x, y, rw, 46.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
                 canvas.draw_text("Emergency Stop: Esc twice (always active)", x + 14.0, y, rw - 28.0, 46.0, TypeStyle::Label, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                y += 54.0;
+                row_button(
+                    canvas,
+                    x,
+                    y,
+                    rw,
+                    "Pointer tolerance",
+                    pointer_tolerance_label(&st.settings.pointer_tolerance),
+                    st.hovered == Some(SetHit::CyclePointerTolerance),
+                    dark,
+                    &mut st.hits,
+                    SetHit::CyclePointerTolerance,
+                );
+                y += 54.0;
+                row_switch(canvas, x, y, rw, "Open Freefall at sign-in", "Starts the app for this Windows account", st.settings.launch_at_login, dark, &mut st.hits, SetHit::ToggleLaunchAtLogin);
+                if !st.login_note.is_empty() {
+                    canvas.draw_text(&st.login_note, x + 12.0, y + 54.0, rw - 24.0, 34.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
+                }
+                y += 66.0;
+                let stop_value = if st.settings.stop_hotkey.is_empty() { "None" } else { &st.settings.stop_hotkey };
+                let stop_row = ShortcutRecorder::paint_row(canvas, x, y, rw, "Extra stop shortcut", stop_value, st.recorder.recording_stop, dark);
+                st.hits.push(stop_row[0], stop_row[1], stop_row[2], stop_row[3], SetHit::RecordStopHotkey);
+                canvas.draw_text("Esc twice always remains available as the emergency stop.", x + 8.0, y + 40.0, rw - 16.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                if let Some(error) = &st.recorder.error {
+                    canvas.draw_text(error, x + 8.0, y + 60.0, rw - 16.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
+                }
             }
             SettingsTab::BrainKeys => {
                 header(canvas, x, &mut y, "Provider, Custom Model & DPAPI Keys", dark);
@@ -924,7 +1248,16 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 paint_secondary_button(canvas, x + rw - 88.0, 448.0, 72.0, 28.0, "Remove", st.hovered == Some(SetHit::RemoveKey), dark);
                 st.hits.push(x + rw - 88.0, 448.0, 72.0, 28.0, SetHit::RemoveKey);
 
-                let tip = format!("Active URL vendor: {uv}. Pick Custom URL + set Model spec & Base URL for custom endpoints.");
+                let key_chip = if st.selected_vendor == CUSTOM_VENDOR_ID {
+                    "custom env var".to_string()
+                } else {
+                    format!("'{}'", st.selected_vendor)
+                };
+                let tip = if st.selected_vendor != CUSTOM_VENDOR_ID && st.selected_vendor != uv && uv != "chatgpt" && uv != "fake" {
+                    format!("Model '{uv}' uses chip '{uv}' for its key, but '{key_chip}' is selected. Click '{uv}' under API Keys, then Save Key.")
+                } else {
+                    format!("Model uses '{uv}'. The key below is saved for the {key_chip} chip. For a custom endpoint pick 'Custom URL', enter Base URL and Save URL, then Save Key.")
+                };
                 let note_msg = if !st.key_note.is_empty() {
                     st.key_note.as_str()
                 } else if !st.brain_note.is_empty() {
@@ -935,10 +1268,10 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 canvas.draw_text(note_msg, x + 16.0, 488.0, rw - 32.0, 34.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
 
                 // Row 3: Codex / Claude CLIs
-                paint_secondary_button(canvas, x, 548.0, 204.0, 30.0, "Detect Codex / Claude CLIs", st.hovered == Some(SetHit::RefreshClis), dark);
-                st.hits.push(x, 548.0, 204.0, 30.0, SetHit::RefreshClis);
-                paint_secondary_button(canvas, x + 216.0, 548.0, 180.0, 30.0, "Use ChatGPT Plan (Codex)", st.hovered == Some(SetHit::UseChatGptPlan), dark);
-                st.hits.push(x + 216.0, 548.0, 180.0, 30.0, SetHit::UseChatGptPlan);
+                paint_secondary_button(canvas, x, 548.0, 250.0, 30.0, "Detect Codex / Claude / Antigravity", st.hovered == Some(SetHit::RefreshClis), dark);
+                st.hits.push(x, 548.0, 250.0, 30.0, SetHit::RefreshClis);
+                paint_secondary_button(canvas, x + 262.0, 548.0, 186.0, 30.0, "Use ChatGPT Plan (Codex)", st.hovered == Some(SetHit::UseChatGptPlan), dark);
+                st.hits.push(x + 262.0, 548.0, 186.0, 30.0, SetHit::UseChatGptPlan);
                 for (i, line) in st.cli_summary.iter().take(3).enumerate() {
                     canvas.draw_text(line, x, 588.0 + i as f32 * 20.0, rw, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
                 }
@@ -986,7 +1319,9 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 y += 66.0;
                 row_switch(canvas, x, y, rw, "Let Freefall draw on screen", "Boxes, arrows, steps, notes and answer cards", st.settings.drawing_on, dark, &mut st.hits, SetHit::ToggleDrawingOn);
                 y += 66.0;
-                row_switch(canvas, x, y, rw, "Let the model see its drawings", "Includes the overlay in frames so it can verify marks", st.settings.let_model_see_freefall, dark, &mut st.hits, SetHit::ToggleSeeFreefall);
+                row_switch(canvas, x, y, rw, "Let the model see its drawings", "On: drawings are in the screenshots, so it can check where it drew. Private mode never includes them", st.settings.drawings_visible, dark, &mut st.hits, SetHit::ToggleDrawingsVisible);
+                y += 66.0;
+                row_switch(canvas, x, y, rw, "Let the model see Freefall", "Off: the buddy, pills and popover are hidden from screen capture", st.settings.let_model_see_freefall, dark, &mut st.hits, SetHit::ToggleSeeFreefall);
                 y += 74.0;
 
                 canvas.draw_text("Buddy glide speed", x, y, 180.0, 22.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
@@ -1022,46 +1357,51 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
 
                 let stt_vendor = split_provider_spec(&st.settings.stt).0;
                 let key_vendor = match stt_vendor {
-                    "openai" => "openai",
-                    "gemini" => "gemini",
-                    "deepgram" => "deepgram",
-                    _ => "groq",
+                    "groq" | "openai" | "gemini" | "deepgram" | "deepseek" => Some(stt_vendor),
+                    _ => None,
                 };
-                let has_key = ks.has(key_vendor);
-                let key_btn = match (key_vendor, has_key) {
-                    ("groq", true) => "Groq Key Ready",
-                    ("groq", false) => "Add Groq Key…",
-                    ("gemini", true) => "Gemini Key Ready",
-                    ("gemini", false) => "Add Gemini Key…",
-                    ("openai", true) => "OpenAI Key Ready",
-                    ("openai", false) => "Add OpenAI Key…",
-                    ("deepgram", true) => "Deepgram Ready",
-                    _ => "Add STT Key…",
-                };
-                paint_secondary_button(canvas, x + rw - 166.0, c1y + 9.0, 150.0, 24.0, key_btn, st.hovered == Some(SetHit::OpenSttKey(key_vendor.into())), dark);
-                st.hits.push(x + rw - 166.0, c1y + 9.0, 150.0, 24.0, SetHit::OpenSttKey(key_vendor.into()));
+                let has_key = key_vendor.is_some_and(|v| ks.has(v));
+                if let Some(key_vendor) = key_vendor {
+                    let key_btn = match (key_vendor, has_key) {
+                        ("groq", true) => "Groq Key Ready",
+                        ("groq", false) => "Add Groq Key…",
+                        ("gemini", true) => "Gemini Key Ready",
+                        ("gemini", false) => "Add Gemini Key…",
+                        ("openai", true) => "OpenAI Key Ready",
+                        ("openai", false) => "Add OpenAI Key…",
+                        ("deepgram", true) => "Deepgram Ready",
+                        ("deepseek", true) => "DeepSeek Ready",
+                        _ => "Add STT Key…",
+                    };
+                    paint_secondary_button(canvas, x + rw - 166.0, c1y + 9.0, 150.0, 24.0, key_btn, st.hovered == Some(SetHit::OpenSttKey(key_vendor.into())), dark);
+                    st.hits.push(x + rw - 166.0, c1y + 9.0, 150.0, 24.0, SetHit::OpenSttKey(key_vendor.into()));
+                }
 
                 let stt_presets = [
                     ("groq:whisper-large-v3-turbo", "Groq Whisper Turbo"),
                     ("gemini:gemini-2.5-flash", "Gemini Audio STT"),
                     ("openai:gpt-4o-mini-transcribe", "OpenAI Transcribe"),
                     ("whisper-local:whisper-1", "Local Whisper (:8178)"),
-                    ("parakeet:v3", "On-device Parakeet"),
+                    ("parakeet:v3", "Parakeet (on this PC)"),
+                    ("canary:180m-flash", "Canary (on this PC)"),
+                    ("whisper:small", "Whisper Small (on this PC)"),
+                    ("whisper:turbo", "Whisper Turbo (on this PC)"),
                     ("google-free", "Free Google STT"),
                 ];
                 let pw = (rw - 32.0 - 16.0) / 3.0;
                 for (i, (spec, label)) in stt_presets.iter().enumerate() {
                     let px = x + 16.0 + (i % 3) as f32 * (pw + 8.0);
-                    let py = c1y + 42.0 + (i / 3) as f32 * 36.0;
+                    let py = c1y + 38.0 + (i / 3) as f32 * 26.0;
                     let active = st.settings.stt == *spec;
                     let hov = st.hovered == Some(SetHit::SelectSttPreset((*spec).into()));
-                    let dot = if active && (has_key || matches!(*spec, "google-free" | "whisper-local:whisper-1" | "parakeet:v3")) {
+                    let local_ready = st.speech_status.is_ready(spec);
+                    let dot = if active && (has_key || local_ready || matches!(*spec, "google-free" | "whisper-local:whisper-1")) {
                         Some(palette::LANDED.resolve(dark))
                     } else {
                         None
                     };
-                    paint_pill_chip(canvas, px, py, pw, 28.0, label, active, hov, dot, dark);
-                    st.hits.push(px, py, pw, 28.0, SetHit::SelectSttPreset((*spec).into()));
+                    paint_pill_chip(canvas, px, py, pw, 24.0, label, active, hov, dot, dark);
+                    st.hits.push(px, py, pw, 24.0, SetHit::SelectSttPreset((*spec).into()));
                 }
 
                 // STT spec row (y = 174..202)
@@ -1072,24 +1412,24 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
 
                 // Language segmented track (y = 212..240)
                 canvas.draw_text("Language", x + 16.0, 212.0, 66.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-                let lang_codes = ["", "en", "hi"];
-                let lang_idx = lang_codes.iter().position(|c| *c == st.settings.stt_language);
-                paint_segmented_track(
+                let lang_label = stt_language_label(&st.settings.stt_language);
+                paint_secondary_button(
                     canvas,
                     x + 84.0,
                     212.0,
                     224.0,
                     28.0,
-                    &["Auto", "English", "Hindi / Mix"],
-                    lang_idx,
+                    &format!("{lang_label} ▾"),
+                    st.hovered == Some(SetHit::ToggleSttLangDropdown),
                     dark,
-                    &mut st.hits,
-                    |idx| SetHit::SelectSttLang(lang_codes[idx].into()),
                 );
-                if st.settings.stt == "parakeet:v3" {
-                    let act_lbl = if st.speech_status.installed { "Remove ONNX" } else { "Install ONNX" };
-                    paint_secondary_button(canvas, x + rw - 134.0, 212.0, 118.0, 28.0, act_lbl, st.hovered == Some(SetHit::InstallSpeechModel), dark);
-                    st.hits.push(x + rw - 134.0, 212.0, 118.0, 28.0, SetHit::InstallSpeechModel);
+                st.hits.push(x + 84.0, 212.0, 224.0, 28.0, SetHit::ToggleSttLangDropdown);
+                if is_local_speech_model(&st.settings.stt) {
+                    let ready = st.speech_status.is_ready(&st.settings.stt);
+                    let act_lbl = if ready { "Remove model" } else { "Download model" };
+                    let install_hovered = matches!(&st.hovered, Some(SetHit::InstallSpeechModel(spec)) if spec == &st.settings.stt);
+                    paint_secondary_button(canvas, x + rw - 134.0, 212.0, 118.0, 28.0, act_lbl, install_hovered, dark);
+                    st.hits.push(x + rw - 134.0, 212.0, 118.0, 28.0, SetHit::InstallSpeechModel(st.settings.stt.clone()));
                 } else {
                     let stt_hint = match stt_vendor {
                         "groq" if has_key => "Groq Turbo ready (HI + EN)",
@@ -1112,18 +1452,27 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 let c2y = 270.0;
                 let has_srv = matches!(st.settings.tts_engine.as_str(), "local-server" | "viraj-server");
                 let c2h = if has_srv { 276.0 } else { 238.0 };
+                if st.settings.tts_engine == "system" {
+                    st.system_voice_page = st
+                        .system_voice_page
+                        .min(st.system_voices.len().div_ceil(5).saturating_sub(1));
+                }
                 canvas.fill_round_rect(x, c2y, rw, c2h, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark).with_alpha(0.65));
                 canvas.stroke_round_rect(x, c2y, rw, c2h, radius::CARD, palette::HAIRLINE.resolve(dark), 0.75);
-                canvas.draw_text("Spoken Replies (Neural TTS)", x + 16.0, c2y + 10.0, 280.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text("Spoken Replies", x + 16.0, c2y + 10.0, 280.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
 
-                let tts_setup_lbl = if st.tts_status.edge_tts { "Edge-TTS Ready" } else { "Setup Edge-TTS" };
+                let tts_setup_lbl = if st.tts_status.edge_tts && st.tts_status.speech_recognition {
+                    "Voices installed"
+                } else {
+                    "Setup voices"
+                };
                 paint_secondary_button(canvas, x + rw - 188.0, c2y + 9.0, 128.0, 24.0, tts_setup_lbl, st.hovered == Some(SetHit::SetupTts), dark);
                 st.hits.push(x + rw - 188.0, c2y + 9.0, 128.0, 24.0, SetHit::SetupTts);
                 let sw = paint_canopy_switch(canvas, x + rw - 48.0, c2y + 12.0, st.settings.voice_on, dark);
                 st.hits.push(sw[0], sw[1], sw[2], sw[3], SetHit::ToggleVoiceOn);
 
                 canvas.draw_text("Engine", x + 16.0, 314.0, 66.0, 28.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
-                let eng_ids = ["edge", "local-server", "system"];
+                let eng_ids = ["edge", "local-server", "system", "openai"];
                 let eng_idx = if matches!(st.settings.tts_engine.as_str(), "local-server" | "viraj-server") {
                     Some(1)
                 } else {
@@ -1135,28 +1484,61 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                     314.0,
                     rw - 100.0,
                     28.0,
-                    &["Edge-TTS (Free)", "Local Server (:5050)", "Windows Offline"],
+                    &["Edge-TTS", "Local Server", "Windows Offline", "OpenAI Cloud"],
                     eng_idx,
                     dark,
                     &mut st.hits,
                     |idx| SetHit::SelectTtsEngine(eng_ids[idx].into()),
                 );
 
-                let voices = [
-                    ("en-US-ChristopherNeural", "Christopher (US)"),
-                    ("en-US-AriaNeural", "Aria (US)"),
-                    ("en-IN-PrabhatNeural", "Prabhat (IN)"),
-                    ("en-IN-NeerjaNeural", "Neerja (IN)"),
-                    ("hi-IN-MadhurNeural", "Madhur (HI)"),
-                    ("hi-IN-SwaraNeural", "Swara (HI)"),
-                ];
+                let voices: Vec<(String, String)> = if st.settings.tts_engine == "openai" {
+                    ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
+                        .into_iter()
+                        .map(|voice| (voice.into(), voice[..1].to_uppercase() + &voice[1..]))
+                        .collect()
+                } else if st.settings.tts_engine == "system" {
+                    let mut local = vec![(String::new(), "Windows default".into())];
+                    local.extend(st.system_voices.iter().skip(st.system_voice_page * 5).take(5).cloned());
+                    local
+                } else {
+                    [
+                        ("en-US-ChristopherNeural", "Christopher (US)"),
+                        ("en-US-AriaNeural", "Aria (US)"),
+                        ("en-IN-PrabhatNeural", "Prabhat (IN)"),
+                        ("en-IN-NeerjaNeural", "Neerja (IN)"),
+                        ("hi-IN-MadhurNeural", "Madhur (HI)"),
+                        ("hi-IN-SwaraNeural", "Swara (HI)"),
+                    ].into_iter().map(|(id, label)| (id.into(), label.into())).collect()
+                };
+                let voice_cols = if st.settings.tts_engine == "openai" { 4 } else { 3 };
+                let voice_w = (rw - 32.0 - (voice_cols - 1) as f32 * 8.0) / voice_cols as f32;
                 for (i, (vid, lbl)) in voices.iter().enumerate() {
-                    let vx = x + 16.0 + (i % 3) as f32 * (pw + 8.0);
-                    let vy = 352.0 + (i / 3) as f32 * 36.0;
+                    let vx = x + 16.0 + (i % voice_cols) as f32 * (voice_w + 8.0);
+                    let vy = 350.0 + (i / voice_cols) as f32 * 26.0;
                     let active = st.settings.tts_voice == *vid;
-                    let hov = st.hovered == Some(SetHit::SelectTtsVoice((*vid).into()));
-                    paint_pill_chip(canvas, vx, vy, pw, 28.0, lbl, active, hov, None, dark);
-                    st.hits.push(vx, vy, pw, 28.0, SetHit::SelectTtsVoice((*vid).into()));
+                    let hov = st.hovered == Some(SetHit::SelectTtsVoice(vid.clone()));
+                    paint_pill_chip(canvas, vx, vy, voice_w, 24.0, lbl, active, hov, None, dark);
+                    st.hits.push(vx, vy, voice_w, 24.0, SetHit::SelectTtsVoice(vid.clone()));
+                }
+                if st.settings.tts_engine == "system" && st.system_voices.len() > 5 {
+                    let pages = st.system_voices.len().div_ceil(5);
+                    let page = st.system_voice_page.min(pages.saturating_sub(1));
+                    canvas.draw_text(
+                        &format!("Installed voices · page {} of {pages}", page + 1),
+                        x + 16.0,
+                        402.0,
+                        rw - 188.0,
+                        24.0,
+                        TypeStyle::Caption,
+                        palette::INK2.resolve(dark),
+                        AlignH::Left,
+                        AlignV::Center,
+                        false,
+                    );
+                    paint_secondary_button(canvas, x + rw - 164.0, 402.0, 68.0, 24.0, "Previous", st.hovered == Some(SetHit::PreviousSystemVoicePage), dark);
+                    st.hits.push(x + rw - 164.0, 402.0, 68.0, 24.0, SetHit::PreviousSystemVoicePage);
+                    paint_secondary_button(canvas, x + rw - 88.0, 402.0, 72.0, 24.0, "Next", st.hovered == Some(SetHit::NextSystemVoicePage), dark);
+                    st.hits.push(x + rw - 88.0, 402.0, 72.0, 24.0, SetHit::NextSystemVoicePage);
                 }
 
                 // Voice custom ID row (y = 428..456)
@@ -1185,7 +1567,11 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                     |idx| SetHit::SetTtsRate(rate_vals[idx].into()),
                 );
 
-                let note_txt = if !st.speech_note.is_empty() {
+                let note_txt = if st.settings.tts_engine == "openai" && !KeyStore::default_store().has("openai") {
+                    "Add an OpenAI key. Reply text goes to OpenAI; speech is AI-generated. Windows Offline is the fallback."
+                } else if st.settings.tts_engine == "openai" {
+                    "OpenAI Cloud sends reply text to OpenAI; spoken audio is AI-generated."
+                } else if !st.speech_note.is_empty() {
                     st.speech_note.as_str()
                 } else {
                     st.tts_status.detail.as_str()
@@ -1217,7 +1603,7 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 // Card 1: Per-app notes (y=58..366)
                 canvas.fill_round_rect(x, y, rw, 308.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark).with_alpha(0.65));
                 canvas.stroke_round_rect(x, y, rw, 308.0, radius::CARD, palette::HAIRLINE.resolve(dark), 0.75);
-                canvas.draw_text("App-specific instructions (~/.freefall/app-notes.json)", x + 16.0, y + 12.0, rw - 32.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text("App-specific instructions", x + 16.0, y + 12.0, rw - 32.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
 
                 canvas.draw_text("App exe", x + 16.0, 94.0, 146.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
                 canvas.draw_text("Instruction for Freefall", x + 178.0, 94.0, rw - 284.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
@@ -1230,15 +1616,26 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                     canvas.draw_text(&st.notes_msg, x + 16.0, 148.0, rw - 32.0, 20.0, TypeStyle::Caption, palette::LANDED.resolve(dark), AlignH::Left, AlignV::Center, false);
                 }
 
-                if st.notes_store.notes.is_empty() {
+                if !st.notes_loaded {
+                    canvas.draw_text("Notes are available after the brain responds.", x + 16.0, 174.0, rw - 32.0, 36.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
+                } else if st.notes_store.notes.is_empty() {
                     canvas.draw_text("No per-app notes yet. Example: notepad -> Always save inside Documents.", x + 16.0, 174.0, rw - 32.0, 36.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
                 } else {
                     let mut ny = 174.0;
-                    for (app, lines) in st.notes_store.notes.iter().take(6) {
+                    let pages = st.notes_store.notes.len().div_ceil(6);
+                    st.notes_page = st.notes_page.min(pages.saturating_sub(1));
+                    for (app, lines) in st.notes_store.notes.iter().skip(st.notes_page * 6).take(6) {
                         canvas.draw_text(&format!("{app}: {}", lines.join("; ")), x + 16.0, ny, rw - 102.0, 24.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
                         paint_secondary_button(canvas, x + rw - 78.0, ny, 62.0, 24.0, "Delete", st.hovered == Some(SetHit::RemoveAppNote(app.clone())), dark);
                         st.hits.push(x + rw - 78.0, ny, 62.0, 24.0, SetHit::RemoveAppNote(app.clone()));
                         ny += 28.0;
+                    }
+                    if pages > 1 {
+                        paint_secondary_button(canvas, x + 16.0, 342.0, 62.0, 20.0, "Previous", st.hovered == Some(SetHit::NotesPagePrevious), dark);
+                        paint_secondary_button(canvas, x + 84.0, 342.0, 48.0, 20.0, "Next", st.hovered == Some(SetHit::NotesPageNext), dark);
+                        canvas.draw_text(&format!("{} / {pages}", st.notes_page + 1), x + 140.0, 342.0, 70.0, 20.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                        st.hits.push(x + 16.0, 342.0, 62.0, 20.0, SetHit::NotesPagePrevious);
+                        st.hits.push(x + 84.0, 342.0, 48.0, 20.0, SetHit::NotesPageNext);
                     }
                 }
 
@@ -1247,17 +1644,194 @@ fn paint_settings(canvas: &Canvas, w: f32, h: f32) {
                 canvas.fill_round_rect(x, uy, rw, 108.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
                 canvas.draw_text(&format!("Freefall for Windows v{}", st.update_status.current), x + 16.0, uy + 14.0, rw - 144.0, 20.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
                 canvas.draw_text(&st.update_status.note, x + 16.0, uy + 40.0, rw - 144.0, 40.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
-                paint_secondary_button(canvas, x + rw - 126.0, uy + 14.0, 110.0, 28.0, "Check now", st.hovered == Some(SetHit::CheckUpdates), dark);
+                let update_action = if st.update_status.downloading {
+                    "Downloading…"
+                } else if st.update_status.verified.is_some() {
+                    "Install"
+                } else if st.update_status.update_available && st.update_status.installable {
+                    "Download"
+                } else {
+                    "Check now"
+                };
+                paint_secondary_button(canvas, x + rw - 126.0, uy + 14.0, 110.0, 28.0, update_action, st.hovered == Some(SetHit::CheckUpdates), dark);
                 st.hits.push(x + rw - 126.0, uy + 14.0, 110.0, 28.0, SetHit::CheckUpdates);
                 paint_secondary_button(canvas, x + rw - 126.0, uy + 50.0, 110.0, 28.0, "Releases…", st.hovered == Some(SetHit::OpenReleases), dark);
                 st.hits.push(x + rw - 126.0, uy + 50.0, 110.0, 28.0, SetHit::OpenReleases);
             }
+            SettingsTab::About => {
+                header(canvas, x, &mut y, "About", dark);
+                canvas.fill_round_rect(x, y, rw, 128.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
+                canvas.draw_text("Freefall", x + 20.0, y + 14.0, 220.0, 30.0, TypeStyle::Title, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text(&format!("Version {}", env!("CARGO_PKG_VERSION")), x + 20.0, y + 46.0, 260.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+                canvas.draw_text(
+                    "Open source, model-agnostic. A voice and screen computer-use agent for Windows.\nSettings are saved on this PC. Esc twice always stops everything.",
+                    x + 20.0,
+                    y + 72.0,
+                    rw - 40.0,
+                    44.0,
+                    TypeStyle::Callout,
+                    palette::INK2.resolve(dark),
+                    AlignH::Left,
+                    AlignV::Top,
+                    true,
+                );
+                y += 144.0;
+                row_button(canvas, x, y, rw, "Onboarding", "Run onboarding again", st.hovered == Some(SetHit::RunOnboarding), dark, &mut st.hits, SetHit::RunOnboarding);
+            }
+        }
+        if st.tab == SettingsTab::VoiceShortcuts && st.stt_language_dropdown_open {
+            paint_stt_language_dropdown(canvas, st, x + 84.0, 244.0, w, h, dark);
         }
     });
 }
 
+fn paint_stt_language_dropdown(
+    canvas: &Canvas,
+    st: &mut SettingsUi,
+    x: f32,
+    y: f32,
+    win_w: f32,
+    win_h: f32,
+    dark: bool,
+) {
+    const LANGUAGES: [(&str, &str); 17] = [
+        ("", "Auto-detect"),
+        ("en", "English"),
+        ("es", "Spanish"),
+        ("fr", "French"),
+        ("de", "German"),
+        ("pt", "Portuguese"),
+        ("ar", "Arabic"),
+        ("hi", "Hindi"),
+        ("zh", "Chinese"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("ru", "Russian"),
+        ("it", "Italian"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+    ];
+    let row_h = 20.0;
+    let menu_h = LANGUAGES.len() as f32 * row_h + 12.0;
+    let menu_w = 224.0;
+    st.hits.push(0.0, 0.0, win_w, win_h, SetHit::CloseSttLangDropdown);
+    canvas.fill_round_rect(
+        x + 2.0,
+        y + 4.0,
+        menu_w,
+        menu_h,
+        radius::CARD,
+        Rgba::BLACK.with_alpha(0.28),
+    );
+    canvas.fill_round_rect(x, y, menu_w, menu_h, radius::CARD, palette::SURFACE.resolve(dark));
+    canvas.stroke_round_rect(
+        x,
+        y,
+        menu_w,
+        menu_h,
+        radius::CARD,
+        palette::HAIRLINE_STRONG.resolve(dark),
+        1.0,
+    );
+    st.hits.push(x, y, menu_w, menu_h, SetHit::CloseSttLangDropdown);
+    for (i, (code, label)) in LANGUAGES.iter().enumerate() {
+        let ry = y + 6.0 + i as f32 * row_h;
+        let selected = st.settings.stt_language == *code;
+        if selected {
+            canvas.fill_round_rect(
+                x + 5.0,
+                ry,
+                menu_w - 10.0,
+                row_h,
+                radius::FIELD,
+                palette::CANOPY_SOFT.resolve(dark),
+            );
+        }
+        canvas.draw_text(
+            label,
+            x + 12.0,
+            ry,
+            menu_w - 24.0,
+            row_h,
+            TypeStyle::Caption,
+            if selected {
+                palette::CANOPY.resolve(dark)
+            } else {
+                palette::INK.resolve(dark)
+            },
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
+        st.hits
+            .push(x + 5.0, ry, menu_w - 10.0, row_h, SetHit::SelectSttLang((*code).into()));
+    }
+}
+
+fn stt_language_label(code: &str) -> &'static str {
+    match code {
+        "" => "Auto-detect",
+        "en" => "English",
+        "es" => "Spanish",
+        "fr" => "French",
+        "de" => "German",
+        "pt" => "Portuguese",
+        "ar" => "Arabic",
+        "hi" => "Hindi",
+        "zh" => "Chinese",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "ru" => "Russian",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "pl" => "Polish",
+        "tr" => "Turkish",
+        "uk" => "Ukrainian",
+        _ => "Custom",
+    }
+}
+
+fn is_local_speech_model(spec: &str) -> bool {
+    matches!(
+        spec,
+        "parakeet:v3" | "canary:180m-flash" | "whisper:small" | "whisper:turbo"
+    )
+}
+
+fn microphone_label(selected: Option<u32>, devices: &[super::audio_win::MicrophoneDevice]) -> String {
+    match selected {
+        None => "System default".into(),
+        Some(id) => devices
+            .iter()
+            .find(|device| device.id == id)
+            .map(|device| device.name.clone())
+            .unwrap_or_else(|| "Disconnected — system default active".into()),
+    }
+}
+
+fn pointer_tolerance_label(setting: &str) -> &'static str {
+    match setting {
+        "sensitive" => "Sensitive — 2 moves stop",
+        "assistive" => "Assistive — deliberate 48 px move",
+        _ => "Standard — 3 moves stop",
+    }
+}
+
 fn header(canvas: &Canvas, x: f32, y: &mut f32, text: &str, dark: bool) {
-    canvas.draw_text(text, x, *y, 480.0, 26.0, TypeStyle::Title, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        text,
+        x,
+        *y,
+        480.0,
+        26.0,
+        TypeStyle::Title,
+        palette::INK.resolve(dark),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
     *y += 38.0;
 }
 
@@ -1274,8 +1848,30 @@ fn row_switch(
     act: SetHit,
 ) {
     canvas.fill_round_rect(x, y, w, 54.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
-    canvas.draw_text(title, x + 16.0, y + 9.0, w - 76.0, 18.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-    canvas.draw_text(sub, x + 16.0, y + 29.0, w - 76.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        title,
+        x + 16.0,
+        y + 9.0,
+        w - 76.0,
+        18.0,
+        TypeStyle::Label,
+        palette::INK.resolve(dark),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
+    canvas.draw_text(
+        sub,
+        x + 16.0,
+        y + 29.0,
+        w - 76.0,
+        16.0,
+        TypeStyle::Caption,
+        palette::INK2.resolve(dark),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
     let sw = paint_canopy_switch(canvas, x + w - 48.0, y + 17.0, on, dark);
     hits.push(sw[0], sw[1], sw[2], sw[3], act);
 }
@@ -1298,8 +1894,30 @@ fn row_button(
         palette::SURFACE_SUNKEN.resolve(dark)
     };
     canvas.fill_round_rect(x, y, w, 42.0, radius::CARD, fill);
-    canvas.draw_text(title, x + 16.0, y, w / 2.0, 42.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-    canvas.draw_text(value, x + w / 2.0, y, w / 2.0 - 16.0, 42.0, TypeStyle::Callout, palette::CANOPY.resolve(dark), AlignH::Right, AlignV::Center, false);
+    canvas.draw_text(
+        title,
+        x + 16.0,
+        y,
+        w / 2.0,
+        42.0,
+        TypeStyle::Label,
+        palette::INK.resolve(dark),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
+    canvas.draw_text(
+        value,
+        x + w / 2.0,
+        y,
+        w / 2.0 - 16.0,
+        42.0,
+        TypeStyle::Callout,
+        palette::CANOPY.resolve(dark),
+        AlignH::Right,
+        AlignV::Center,
+        false,
+    );
     hits.push(x, y, w, 42.0, act);
 }
 
@@ -1343,9 +1961,24 @@ fn paint_model_dropdown(
 ) {
     // Backdrop hit region so clicks outside dropdown close it cleanly
     st.hits.push(0.0, 0.0, win_w, win_h, SetHit::CloseModelDropdown);
-    canvas.fill_round_rect(x + 2.0, y + 6.0, w, h, radius::CARD + 2.0, Rgba::BLACK.with_alpha(if dark { 0.45 } else { 0.16 }));
+    canvas.fill_round_rect(
+        x + 2.0,
+        y + 6.0,
+        w,
+        h,
+        radius::CARD + 2.0,
+        Rgba::BLACK.with_alpha(if dark { 0.45 } else { 0.16 }),
+    );
     canvas.fill_round_rect(x, y, w, h, radius::CARD + 2.0, palette::SURFACE.resolve(dark));
-    canvas.stroke_round_rect(x, y, w, h, radius::CARD + 2.0, palette::HAIRLINE_STRONG.resolve(dark), 1.0);
+    canvas.stroke_round_rect(
+        x,
+        y,
+        w,
+        h,
+        radius::CARD + 2.0,
+        palette::HAIRLINE_STRONG.resolve(dark),
+        1.0,
+    );
     st.hits.push(x, y, w, h, SetHit::DropdownBg);
 
     let filtered = filtered_dropdown_models(st);
@@ -1360,7 +1993,18 @@ fn paint_model_dropdown(
     } else {
         format!("{vendor} · Live Models")
     };
-    canvas.draw_text(&title, x + 16.0, y + 10.0, w - 220.0, 24.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        &title,
+        x + 16.0,
+        y + 10.0,
+        w - 220.0,
+        24.0,
+        TypeStyle::Headline,
+        palette::INK.resolve(dark),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
 
     // Free only toggle + Refresh + Close (x)
     let close_x = x + w - 34.0;
@@ -1380,11 +2024,25 @@ fn paint_model_dropdown(
     );
     st.hits.push(free_x, y + 10.0, 88.0, 24.0, SetHit::ToggleFreeOnly);
 
-    paint_secondary_button(canvas, refresh_x, y + 10.0, 62.0, 24.0, "Refresh", st.hovered == Some(SetHit::RefreshModels), dark);
+    paint_secondary_button(
+        canvas,
+        refresh_x,
+        y + 10.0,
+        62.0,
+        24.0,
+        "Refresh",
+        st.hovered == Some(SetHit::RefreshModels),
+        dark,
+    );
     st.hits.push(refresh_x, y + 10.0, 62.0, 24.0, SetHit::RefreshModels);
 
     if st.hovered == Some(SetHit::CloseModelDropdown) {
-        canvas.fill_circle(close_x + 12.0, y + 22.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
+        canvas.fill_circle(
+            close_x + 12.0,
+            y + 22.0,
+            11.0,
+            palette::INK.resolve(dark).with_alpha(0.08),
+        );
     }
     paint_close_icon(canvas, close_x + 12.0, y + 22.0, 4.2, palette::INK2.resolve(dark));
     st.hits.push(close_x, y + 10.0, 24.0, 24.0, SetHit::CloseModelDropdown);
@@ -1420,7 +2078,18 @@ fn paint_model_dropdown(
     }
 
     if st.model_loading {
-        canvas.draw_text("Querying /models with your saved key…", x + 16.0, list_y + 12.0, w - 32.0, 24.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text(
+            "Querying /models with your saved key…",
+            x + 16.0,
+            list_y + 12.0,
+            w - 32.0,
+            24.0,
+            TypeStyle::Callout,
+            palette::INK2.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
     } else if filtered.is_empty() {
         let empty_msg = st
             .catalog
@@ -1436,17 +2105,43 @@ fn paint_model_dropdown(
                 }
             })
             .unwrap_or("No matching models found for this filter.");
-        canvas.draw_text(empty_msg, x + 16.0, list_y + 12.0, w - 32.0, 44.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Top, true);
+        canvas.draw_text(
+            empty_msg,
+            x + 16.0,
+            list_y + 12.0,
+            w - 32.0,
+            44.0,
+            TypeStyle::Callout,
+            palette::INK2.resolve(dark),
+            AlignH::Left,
+            AlignV::Top,
+            true,
+        );
     } else {
         for (i, m) in filtered.iter().skip(st.dropdown_scroll).take(vis_rows).enumerate() {
             let ry = list_y + i as f32 * row_h;
             let hit = SetHit::PickDiscoveredModel(m.spec.clone(), m.role.clone(), m.work.clone());
-            let is_cur = st.settings.provider == m.spec || st.settings.stt == m.spec || st.settings.live_provider == m.spec;
+            let is_cur =
+                st.settings.provider == m.spec || st.settings.stt == m.spec || st.settings.live_provider == m.spec;
             let is_hov = st.hovered.as_ref() == Some(&hit);
             if is_cur {
-                canvas.fill_round_rect(x + 12.0, ry + 2.0, w - 24.0, row_h - 4.0, 7.0, palette::CANOPY_SOFT.resolve(dark));
+                canvas.fill_round_rect(
+                    x + 12.0,
+                    ry + 2.0,
+                    w - 24.0,
+                    row_h - 4.0,
+                    7.0,
+                    palette::CANOPY_SOFT.resolve(dark),
+                );
             } else if is_hov {
-                canvas.fill_round_rect(x + 12.0, ry + 2.0, w - 24.0, row_h - 4.0, 7.0, palette::SURFACE_SUNKEN.resolve(dark));
+                canvas.fill_round_rect(
+                    x + 12.0,
+                    ry + 2.0,
+                    w - 24.0,
+                    row_h - 4.0,
+                    7.0,
+                    palette::SURFACE_SUNKEN.resolve(dark),
+                );
             }
 
             let ctx_s = format_ctx(m.context);
@@ -1455,29 +2150,79 @@ fn paint_model_dropdown(
             } else {
                 format!("{} · {ctx_s}", m.id)
             };
-            canvas.draw_text(&m.label, x + 22.0, ry + 3.0, w - 224.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-            canvas.draw_text(&sub, x + 22.0, ry + 19.0, w - 224.0, 16.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(
+                &m.label,
+                x + 22.0,
+                ry + 3.0,
+                w - 224.0,
+                16.0,
+                TypeStyle::Label,
+                palette::INK.resolve(dark),
+                AlignH::Left,
+                AlignV::Center,
+                false,
+            );
+            canvas.draw_text(
+                &sub,
+                x + 22.0,
+                ry + 19.0,
+                w - 224.0,
+                16.0,
+                TypeStyle::Caption,
+                palette::INK3.resolve(dark),
+                AlignH::Left,
+                AlignV::Center,
+                false,
+            );
 
             // Work pill (Screen / Voice STT / Live / Text)
             let (w_bg, w_fg) = match m.role.as_str() {
                 "brain" => (palette::CANOPY_SOFT.resolve(dark), palette::CANOPY.resolve(dark)),
                 "stt" => (palette::SKY.resolve(dark).with_alpha(0.14), palette::SKY.resolve(dark)),
-                "live" => (palette::HOLD.resolve(dark).with_alpha(0.16), palette::HOLD.resolve(dark)),
+                "live" => (
+                    palette::HOLD.resolve(dark).with_alpha(0.16),
+                    palette::HOLD.resolve(dark),
+                ),
                 _ => (palette::SURFACE_SUNKEN.resolve(dark), palette::INK2.resolve(dark)),
             };
             let work_x = x + w - 196.0;
             canvas.fill_round_rect(work_x, ry + 8.0, 102.0, 22.0, 6.0, w_bg);
-            canvas.draw_text(&m.work, work_x + 4.0, ry + 8.0, 94.0, 22.0, TypeStyle::Caption, w_fg, AlignH::Center, AlignV::Center, false);
+            canvas.draw_text(
+                &m.work,
+                work_x + 4.0,
+                ry + 8.0,
+                94.0,
+                22.0,
+                TypeStyle::Caption,
+                w_fg,
+                AlignH::Center,
+                AlignV::Center,
+                false,
+            );
 
             // Free / Paid pill
             let (p_bg, p_fg) = if m.free {
-                (palette::LANDED.resolve(dark).with_alpha(0.14), palette::LANDED.resolve(dark))
+                (
+                    palette::LANDED.resolve(dark).with_alpha(0.14),
+                    palette::LANDED.resolve(dark),
+                )
             } else {
                 (palette::SURFACE_SUNKEN.resolve(dark), palette::INK3.resolve(dark))
             };
             let price_x = x + w - 88.0;
             canvas.fill_round_rect(price_x, ry + 8.0, 72.0, 22.0, 6.0, p_bg);
-            canvas.draw_text(&m.price_tag, price_x + 4.0, ry + 8.0, 64.0, 22.0, TypeStyle::Caption, p_fg, AlignH::Center, AlignV::Center, false);
+            canvas.draw_text(
+                &m.price_tag,
+                price_x + 4.0,
+                ry + 8.0,
+                64.0,
+                22.0,
+                TypeStyle::Caption,
+                p_fg,
+                AlignH::Center,
+                AlignV::Center,
+                false,
+            );
 
             st.hits.push(x + 12.0, ry + 2.0, w - 24.0, row_h - 4.0, hit);
         }
@@ -1487,7 +2232,18 @@ fn paint_model_dropdown(
         && cat.ok
         && !cat.note.is_empty()
     {
-        canvas.draw_text(&cat.note, x + 16.0, y + h - 18.0, w - 32.0, 14.0, TypeStyle::Caption, palette::INK3.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text(
+            &cat.note,
+            x + 16.0,
+            y + h - 18.0,
+            w - 32.0,
+            14.0,
+            TypeStyle::Caption,
+            palette::INK3.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
     }
 }
 
@@ -1544,7 +2300,9 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 false
             });
             if ch {
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
@@ -1567,7 +2325,9 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 false
             });
             if changed {
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
@@ -1582,25 +2342,44 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     s.dropdown_open = false;
                     return (true, true, None);
                 }
-                if !s.recorder.recording_open && !s.recorder.recording_talk {
+                if !s.recorder.recording_open && !s.recorder.recording_talk && !s.recorder.recording_stop {
                     return (false, false, None);
                 }
                 if vk == 0x1B {
                     s.recorder.recording_open = false;
                     s.recorder.recording_talk = false;
+                    s.recorder.recording_stop = false;
                     return (true, false, None);
                 }
-                let ctrl = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) & (1 << 15) as i16) != 0 };
-                let shift = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) & (1 << 15) as i16) != 0 };
-                let alt = unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x12) & (1 << 15) as i16) != 0 };
+                let ctrl =
+                    unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) & (1 << 15) as i16) != 0 };
+                let shift =
+                    unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) & (1 << 15) as i16) != 0 };
+                let alt =
+                    unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x12) & (1 << 15) as i16) != 0 };
                 if let Some(spec) = ShortcutRecorder::key_from_vk(ctrl, shift, alt, vk) {
+                    let conflict = if s.recorder.recording_open {
+                        spec == s.settings.talk_hotkey || spec == s.settings.stop_hotkey
+                    } else if s.recorder.recording_talk {
+                        spec == s.settings.open_hotkey || spec == s.settings.stop_hotkey
+                    } else {
+                        spec == s.settings.open_hotkey || spec == s.settings.talk_hotkey
+                    };
+                    if conflict {
+                        s.recorder.error = Some("That shortcut is already assigned to another Freefall action.".into());
+                        return (true, false, None);
+                    }
+                    s.recorder.error = None;
                     if s.recorder.recording_open {
                         s.settings.open_hotkey = spec;
-                    } else {
+                    } else if s.recorder.recording_talk {
                         s.settings.talk_hotkey = spec;
+                    } else {
+                        s.settings.stop_hotkey = spec;
                     }
                     s.recorder.recording_open = false;
                     s.recorder.recording_talk = false;
+                    s.recorder.recording_stop = false;
                     let snap = s.settings.clone();
                     let cb = s.cb.take();
                     return (true, false, cb.map(|c| (c, snap)));
@@ -1623,7 +2402,9 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 });
             }
             if handled {
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
@@ -1632,20 +2413,26 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let hit = SET.with(|c| c.borrow().as_ref().and_then(|s| s.hits.hit(x, y)));
             if let Some(h) = hit {
-                let (resync, theme_dark, consent_needed, taken_cb, snap) = SET.with(|c| {
+                let (resync, theme_dark, consent_needed, clear_memory, run_onboarding, taken_cb, snap, update_action) = SET.with(|c| {
                     let mut b = c.borrow_mut();
                     let Some(ref mut s) = *b else {
-                        return (false, None, false, None, None);
+                        return (false, None, false, false, false, None, None, None);
                     };
                     let mut notify = true;
                     let mut resync = false;
                     let mut consent_needed = false;
+                    let mut clear_memory = false;
+                    let mut run_onboarding = false;
+                    let mut update_action = None;
                     match h.clone() {
                         SetHit::Tab(t) => {
                             s.tab = t;
                             s.dropdown_open = false;
                             if t == SettingsTab::VoiceShortcuts {
                                 refresh_voice_statuses_async(s.hwnd);
+                            } else if t == SettingsTab::NotesUpdates && s.notes_request == 0 {
+                                s.notes_msg = "Loading notes…".into();
+                                s.notes_request = start_notes_request(s.hwnd, NotesAction::List);
                             } else if t == SettingsTab::BrainKeys {
                                 let uv = url_vendor_for_ui(&s.settings.provider, &s.selected_vendor);
                                 if s.catalog.as_ref().is_none_or(|c| c.vendor != uv) {
@@ -1666,8 +2453,50 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             set_active_theme_mode(tm);
                         }
                         SetHit::ToggleAutoStart => s.settings.auto_start_brain = !s.settings.auto_start_brain,
+                        SetHit::ToggleLaunchAtLogin => {
+                            let desired = !s.settings.launch_at_login;
+                            match super::login_item::set(desired) {
+                                Ok(()) => {
+                                    s.settings.launch_at_login = desired;
+                                    s.login_note = if desired { "Freefall will open when this account signs in." } else { "Freefall will not open at sign-in." }.into();
+                                }
+                                Err(e) => {
+                                    s.login_note = e;
+                                    notify = false;
+                                }
+                            }
+                        }
                         SetHit::ToggleMemory => s.settings.memory_enabled = !s.settings.memory_enabled,
-                        SetHit::ToggleUpdateDaily => s.settings.update_daily = !s.settings.update_daily,
+                        SetHit::ClearMemory => {
+                            clear_memory = true;
+                            notify = false;
+                        }
+                        SetHit::RunOnboarding => {
+                            run_onboarding = true;
+                            notify = false;
+                        }
+                        SetHit::SetActionPace(pace) => {
+                            s.settings.speed_settle = match pace.as_str() {
+                                "careful" => 0.0,
+                                "fast" => 1.0,
+                                _ => 0.5,
+                            };
+                        }
+                        SetHit::CyclePointerTolerance => {
+                            s.settings.pointer_tolerance = match s.settings.pointer_tolerance.as_str() {
+                                "sensitive" => "standard",
+                                "standard" => "assistive",
+                                _ => "sensitive",
+                            }.into();
+                        }
+                        SetHit::CycleMicrophone => {
+                            let devices = super::audio_win::microphones();
+                            let mut choices = Vec::with_capacity(devices.len() + 1);
+                            choices.push(None);
+                            choices.extend(devices.iter().map(|d| Some(d.id)));
+                            let current = choices.iter().position(|id| *id == s.settings.microphone_device).unwrap_or(0);
+                            s.settings.microphone_device = choices[(current + 1) % choices.len()];
+                        }
                         SetHit::ToggleConfirmRisky => s.settings.confirm_risky = !s.settings.confirm_risky,
                         SetHit::CycleCountdown => {
                             s.settings.countdown_s = match s.settings.countdown_s {
@@ -1777,19 +2606,22 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             resync = true;
                         }
                         SetHit::ApplyModelSpec => {
-                            let spec = read_edit_string(s.model_edit);
-                            if spec.is_empty() || !spec.contains(':') {
-                                s.brain_note = "Use format vendor:model (e.g. openai-compatible:gpt-4o).".into();
-                                notify = false;
-                            } else {
-                                s.settings.provider = spec.clone();
-                                let v = vendor_for_provider(&spec);
-                                if s.selected_vendor != CUSTOM_VENDOR_ID {
-                                    s.selected_vendor = v;
+                            let raw = read_edit_string(s.model_edit);
+                            match normalize_model_spec(&raw, &s.settings.provider, &s.selected_vendor) {
+                                None => {
+                                    s.brain_note = "Enter a model name (e.g. qwen/qwen3.6-max-preview:free) or vendor:model (e.g. openai-compatible:gpt-4o).".into();
+                                    notify = false;
                                 }
-                                populate_brain_fields(s);
-                                resync = true;
-                                s.brain_note = format!("Applied model spec: {spec}");
+                                Some(spec) => {
+                                    s.settings.provider = spec.clone();
+                                    let v = vendor_for_provider(&spec);
+                                    if s.selected_vendor != CUSTOM_VENDOR_ID || v == "openai-compatible" {
+                                        s.selected_vendor = v;
+                                    }
+                                    populate_brain_fields(s);
+                                    resync = true;
+                                    s.brain_note = format!("Applied model spec: {spec}");
+                                }
                             }
                         }
                         SetHit::SaveBaseUrl => {
@@ -1911,6 +2743,7 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         SetHit::ToggleShowBuddy => s.settings.show_buddy = !s.settings.show_buddy,
                         SetHit::ToggleFollowCursor => s.settings.follow_cursor = !s.settings.follow_cursor,
                         SetHit::ToggleDrawingOn => s.settings.drawing_on = !s.settings.drawing_on,
+                        SetHit::ToggleDrawingsVisible => s.settings.drawings_visible = !s.settings.drawings_visible,
                         SetHit::ToggleSeeFreefall => s.settings.let_model_see_freefall = !s.settings.let_model_see_freefall,
                         SetHit::SetBuddySpeed(sp) => s.settings.cursor_speed = sp,
                         SetHit::ToggleVoiceOn => s.settings.voice_on = !s.settings.voice_on,
@@ -1930,8 +2763,17 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                                 s.speech_note = format!("Applied STT: {spec}");
                             }
                         }
+                        SetHit::ToggleSttLangDropdown => {
+                            s.stt_language_dropdown_open = !s.stt_language_dropdown_open;
+                            notify = false;
+                        }
+                        SetHit::CloseSttLangDropdown => {
+                            s.stt_language_dropdown_open = false;
+                            notify = false;
+                        }
                         SetHit::SelectSttLang(lang) => {
                             s.settings.stt_language = lang.clone();
+                            s.stt_language_dropdown_open = false;
                             s.speech_note = if lang.is_empty() {
                                 "STT language: Auto-detect (English & Hindi)".into()
                             } else {
@@ -1948,23 +2790,76 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         }
                         SetHit::SelectTtsEngine(engine) => {
                             s.settings.tts_engine = engine.clone();
+                            s.system_voice_page = 0;
+                            match engine.as_str() {
+                                "system" => {
+                                    if !s.settings.tts_voice.is_empty()
+                                        && !s.system_voices.iter().any(|(id, _)| id == &s.settings.tts_voice)
+                                    {
+                                        s.settings.tts_voice.clear();
+                                    }
+                                }
+                                "openai" => {
+                                    if !["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
+                                        .contains(&s.settings.tts_voice.as_str())
+                                    {
+                                        s.settings.tts_voice = "alloy".into();
+                                    }
+                                }
+                                _ => {
+                                    if !s.settings.tts_voice.ends_with("Neural") {
+                                        s.settings.tts_voice = "en-US-ChristopherNeural".into();
+                                    }
+                                }
+                            }
+                            populate_voice_fields(s);
                             resync = true;
                             s.speech_note = format!("Spoken reply engine: {engine}");
                         }
                         SetHit::SelectTtsVoice(voice) => {
                             s.settings.tts_voice = voice.clone();
+                            if s.settings.tts_engine == "system" {
+                                if let Some(index) = s.system_voices.iter().position(|(id, _)| id == &voice) {
+                                    s.system_voice_page = index / 5;
+                                }
+                            }
                             populate_voice_fields(s);
                             s.speech_note = format!("Voice selected: {voice}");
                         }
+                        SetHit::PreviousSystemVoicePage => {
+                            s.system_voice_page = s.system_voice_page.saturating_sub(1);
+                            notify = false;
+                        }
+                        SetHit::NextSystemVoicePage => {
+                            let pages = s.system_voices.len().div_ceil(5);
+                            s.system_voice_page = (s.system_voice_page + 1).min(pages.saturating_sub(1));
+                            notify = false;
+                        }
                         SetHit::ApplyVoiceSpec => {
                             let voice = read_edit_string(s.voice_edit);
-                            if voice.is_empty() {
-                                s.speech_note = "Enter an Edge neural voice name (e.g. hi-IN-MadhurNeural).".into();
+                            let valid = if s.settings.tts_engine == "system" {
+                                voice.is_empty() || s.system_voices.iter().any(|(id, _)| id.eq_ignore_ascii_case(&voice))
+                            } else if s.settings.tts_engine == "openai" {
+                                voice.is_empty() || ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"].contains(&voice.as_str())
+                            } else {
+                                !voice.is_empty()
+                            };
+                            if !valid {
+                                s.speech_note = match s.settings.tts_engine.as_str() {
+                                    "system" => "Choose an installed Windows voice or leave Voice blank for the Windows default.".into(),
+                                    "openai" => "Use a Realtime voice: alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin or cedar.".into(),
+                                    _ => "Enter an Edge neural voice name (e.g. hi-IN-MadhurNeural).".into(),
+                                };
                                 notify = false;
                             } else {
                                 s.settings.tts_voice = voice.clone();
+                                if s.settings.tts_engine == "system" {
+                                    if let Some(index) = s.system_voices.iter().position(|(id, _)| id.eq_ignore_ascii_case(&voice)) {
+                                        s.system_voice_page = index / 5;
+                                    }
+                                }
                                 populate_voice_fields(s);
-                                s.speech_note = format!("Saved voice: {voice}");
+                                s.speech_note = if voice.is_empty() { "Using the Windows default voice.".into() } else { format!("Saved voice: {voice}") };
                             }
                         }
                         SetHit::SetTtsRate(rate) => {
@@ -2011,11 +2906,11 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         }
                         SetHit::SetupTts => {
                             let hwnd_raw = s.hwnd.0 as isize;
-                            s.speech_note = "Installing / verifying Edge-TTS in .venv…".into();
+                            s.speech_note = "Checking voice engines…".into();
                             std::thread::spawn(move || {
                                 let msg = match install_edge_tts() {
                                     Ok(m) => m,
-                                    Err(e) => format!("Edge-TTS setup error: {e}"),
+                                    Err(e) => format!("Voice setup error: {e}"),
                                 };
                                 post_tts_note(hwnd_raw, msg);
                             });
@@ -2024,54 +2919,87 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         SetHit::RecordOpenHotkey => {
                             s.recorder.recording_open = !s.recorder.recording_open;
                             s.recorder.recording_talk = false;
+                            s.recorder.recording_stop = false;
+                            s.recorder.error = None;
                             notify = false;
                         }
                         SetHit::RecordTalkHotkey => {
                             s.recorder.recording_talk = !s.recorder.recording_talk;
                             s.recorder.recording_open = false;
+                            s.recorder.recording_stop = false;
+                            s.recorder.error = None;
+                            notify = false;
+                        }
+                        SetHit::RecordStopHotkey => {
+                            s.recorder.recording_stop = !s.recorder.recording_stop;
+                            s.recorder.recording_open = false;
+                            s.recorder.recording_talk = false;
+                            s.recorder.error = None;
                             notify = false;
                         }
                         SetHit::ResetHotkeys => {
                             s.settings.open_hotkey = "Ctrl+Shift+Space".into();
                             s.settings.talk_hotkey = "Ctrl+Space".into();
+                            s.settings.stop_hotkey.clear();
                             s.recorder.recording_open = false;
                             s.recorder.recording_talk = false;
+                            s.recorder.recording_stop = false;
                         }
-                        SetHit::InstallSpeechModel => {
+                        SetHit::InstallSpeechModel(spec) => {
                             if let Some(py) = find_python_for_brain() {
                                 let st_cur = speech_model_status(Some(&py));
-                                let act = if st_cur.installed { "remove" } else { "install" };
-                                s.speech_note = match run_speech_model_action(&py, act) {
+                                let act = if st_cur.is_ready(&spec) { "remove" } else { "install" };
+                                s.speech_note = match run_speech_model_action(&py, act, &spec) {
                                     Ok(m) => m,
                                     Err(e) => e,
                                 };
                                 s.speech_status = speech_model_status(Some(&py));
                             } else {
-                                s.speech_note = "Run `freefall speech-model install` in .venv first.".into();
+                                s.speech_note = format!("Python runtime not found; cannot manage {spec}.");
                             }
                             notify = false;
                         }
                         SetHit::AddAppNote => {
-                            let app = read_edit_string(s.note_app_edit);
-                            let txt = read_edit_string(s.note_text_edit);
-                            match s.notes_store.add_note(&app, &txt) {
-                                Ok(()) => {
-                                    s.notes_msg = format!("Saved note for {app}.");
-                                    set_edit_string(s.note_app_edit, "");
-                                    set_edit_string(s.note_text_edit, "");
-                                }
-                                Err(e) => s.notes_msg = e,
+                            if s.notes_request == 0 {
+                                let app = read_edit_string(s.note_app_edit);
+                                let text = read_edit_string(s.note_text_edit);
+                                s.notes_msg = "Saving note…".into();
+                                s.notes_request = start_notes_request(s.hwnd, NotesAction::Add { app, text });
                             }
                             notify = false;
                         }
                         SetHit::RemoveAppNote(app) => {
-                            let _ = s.notes_store.remove_app(&app);
-                            s.notes_msg = format!("Removed notes for {app}.");
+                            if s.notes_request == 0 {
+                                s.notes_msg = "Removing notes…".into();
+                                s.notes_request = start_notes_request(s.hwnd, NotesAction::Remove { app });
+                            }
+                            notify = false;
+                        }
+                        SetHit::NotesPagePrevious => {
+                            s.notes_page = s.notes_page.saturating_sub(1);
+                            notify = false;
+                        }
+                        SetHit::NotesPageNext => {
+                            s.notes_page = (s.notes_page + 1).min(s.notes_store.notes.len().div_ceil(6).saturating_sub(1));
                             notify = false;
                         }
                         SetHit::CheckUpdates => {
-                            let py = find_python_for_brain();
-                            s.update_status = check_for_updates(py.as_deref());
+                            if !s.update_status.downloading {
+                                if let Some(update) = s.update_status.verified.clone() {
+                                    update_action = Some(UpdateAction::Install(update));
+                                } else if s.update_status.update_available && s.update_status.installable {
+                                    if let Some(version) = s.update_status.latest.clone() {
+                                        update_action = Some(UpdateAction::Download {
+                                            python: find_python_for_brain(),
+                                            current: s.update_status.current.clone(),
+                                            version,
+                                        });
+                                    }
+                                } else {
+                                    let py = find_python_for_brain();
+                                    s.update_status = check_for_updates(py.as_deref());
+                                }
+                            }
                             notify = false;
                         }
                         SetHit::OpenReleases => {
@@ -2083,7 +3011,20 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         SetHit::RefreshClis => {
                             s.cli_summary = probe_agent_clis()
                                 .into_iter()
-                                .map(|a| format!("{}: {:?}", a.name, a.status))
+                                .map(|a| {
+                                    let status = match a.status {
+                                        super::chatgpt_plan::AgentSignIn::SignedIn(_) => "signed in".to_string(),
+                                        super::chatgpt_plan::AgentSignIn::NotSignedIn if a.name == "Antigravity" => "not signed in — run agy once to sign in".to_string(),
+                                        super::chatgpt_plan::AgentSignIn::NotSignedIn => "not signed in".to_string(),
+                                        super::chatgpt_plan::AgentSignIn::NotInstalled => "not installed".to_string(),
+                                        super::chatgpt_plan::AgentSignIn::Unknown => "unknown".to_string(),
+                                    };
+                                    if a.name == "Antigravity" {
+                                        format!("{}: {status} (detect only — not a model option)", a.name)
+                                    } else {
+                                        format!("{}: {status}", a.name)
+                                    }
+                                })
                                 .collect();
                             notify = false;
                         }
@@ -2098,9 +3039,9 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     } else {
                         None
                     };
-                    let taken_cb = if notify || consent_needed { s.cb.take() } else { None };
+                    let taken_cb = if notify || consent_needed || clear_memory || run_onboarding { s.cb.take() } else { None };
                     let snap = if notify { Some(s.settings.clone()) } else { None };
-                    (resync, theme_dark, consent_needed, taken_cb, snap)
+                    (resync, theme_dark, consent_needed, clear_memory, run_onboarding, taken_cb, snap, update_action)
                 });
                 if resync {
                     SET.with(|c| {
@@ -2115,6 +3056,18 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 if let Some(mut cbs) = taken_cb {
                     if consent_needed {
                         (cbs.on_request_drive_consent)();
+                    } else if clear_memory {
+                        let result = (cbs.on_clear_memory)();
+                        SET.with(|c| {
+                            if let Some(ref mut s) = *c.borrow_mut() {
+                                s.memory_note = match result {
+                                    Ok(()) => "Memory cleared on this PC.".into(),
+                                    Err(e) => format!("Memory could not be cleared: {e}"),
+                                };
+                            }
+                        });
+                    } else if run_onboarding {
+                        (cbs.on_run_onboarding)();
                     } else if let Some(s) = snap {
                         (cbs.on_changed)(s);
                     }
@@ -2124,8 +3077,47 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         }
                     });
                 }
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                if let Some(action) = update_action {
+                    run_update_action(hwnd, action);
+                }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
+            LRESULT(0)
+        }
+        WM_NOTES_DONE => {
+            let request = wparam.0;
+            let result = PENDING_NOTES.lock().ok().and_then(|mut pending| {
+                let index = pending.iter().position(|(id, _, _)| *id == request)?;
+                Some(pending.swap_remove(index))
+            });
+            if let Some((_, action, result)) = result {
+                SET.with(|cell| {
+                    if let Some(ref mut st) = *cell.borrow_mut() && st.notes_request == request {
+                        st.notes_request = 0;
+                        match result {
+                            Ok(answer) if answer.ok => {
+                                st.notes_msg = match &action {
+                                    NotesAction::List if !answer.enabled => "App notes are disabled in the brain configuration.".into(),
+                                    NotesAction::List => String::new(),
+                                    NotesAction::Add { app, .. } => format!("Saved note for {}.", answer.app.as_deref().unwrap_or(app)),
+                                    NotesAction::Remove { app } => format!("Removed notes for {}.", answer.app.as_deref().unwrap_or(app)),
+                                };
+                                if matches!(action, NotesAction::Add { .. }) {
+                                    set_edit_string(st.note_app_edit, "");
+                                    set_edit_string(st.note_text_edit, "");
+                                }
+                                st.notes_store = answer;
+                                st.notes_loaded = true;
+                            }
+                            Ok(answer) => st.notes_msg = answer.error.unwrap_or_else(|| "The brain refused the notes request.".into()),
+                            Err(error) => st.notes_msg = error,
+                        }
+                    }
+                });
+            }
+            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
             LRESULT(0)
         }
         WM_TTS_ASYNC_DONE => {
@@ -2138,20 +3130,25 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 }
             });
             refresh_voice_statuses_async(hwnd);
-            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             LRESULT(0)
         }
         WM_VOICE_STATUS_DONE => {
             SET.with(|c| {
                 if let Some(ref mut st) = *c.borrow_mut()
                     && let Ok(mut g) = PENDING_VOICE_STATUS.lock()
-                    && let Some((ts, ss)) = g.take()
+                    && let Some((ts, ss, voices)) = g.take()
                 {
                     st.tts_status = ts;
                     st.speech_status = ss;
+                    st.system_voices = voices;
                 }
             });
-            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             LRESULT(0)
         }
         WM_MODELS_DONE => {
@@ -2181,7 +3178,13 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     }
                 });
             }
-            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_UPDATE_DONE => {
+            apply_pending_update();
             LRESULT(0)
         }
         WM_PAINT => {
@@ -2203,6 +3206,9 @@ extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_DESTROY => {
             SET.with(|c| {
                 if let Some(s) = c.borrow_mut().take() {
+                    if let Ok(mut pending) = PENDING_NOTES.lock() {
+                        pending.retain(|(id, _, _)| *id != s.notes_request);
+                    }
                     unsafe {
                         let _ = DeleteObject(s.edit_font.into());
                         let _ = DeleteObject(s.brush_light.into());

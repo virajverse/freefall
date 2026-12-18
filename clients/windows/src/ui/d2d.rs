@@ -8,46 +8,40 @@
 use std::cell::RefCell;
 
 use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
-    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_QUADRATIC_BEZIER_SEGMENT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
     IDWriteTextLayout,
 };
-use windows_numerics::Vector2;
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC,
-    HGDIOBJ, SRCCOPY, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt, CreateCompatibleDC,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SRCCOPY, SelectObject,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, IMAGE_ICON, LR_LOADFROMFILE, LR_SHARED, LoadImageW, SPI_GETWORKAREA,
-    SendMessageW, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_SETICON,
+    AdjustWindowRectEx, IMAGE_ICON, LR_LOADFROMFILE, LR_SHARED, LoadImageW, SPI_GETWORKAREA, SendMessageW,
+    SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETICON,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
+use windows_numerics::Vector2;
 
 use super::theme::{Rgba, TypeStyle};
 
@@ -97,13 +91,19 @@ impl D2DContext {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
                 .map_err(|e| format!("D2D1CreateFactory: {e}"))?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
-                .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
+            let dwrite: IDWriteFactory =
+                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| format!("DWriteCreateFactory: {e}"))?;
             Ok(Self { d2d, dwrite })
         }
     }
 
-    pub fn text_format(&self, style: TypeStyle, align_h: AlignH, align_v: AlignV, wrap: bool) -> Result<IDWriteTextFormat, String> {
+    pub fn text_format(
+        &self,
+        style: TypeStyle,
+        align_h: AlignH,
+        align_v: AlignV,
+        wrap: bool,
+    ) -> Result<IDWriteTextFormat, String> {
         self.custom_text_format(style.size(), style.weight(), style.is_mono(), align_h, align_v, wrap)
     }
 
@@ -170,8 +170,7 @@ impl D2DContext {
         };
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
-            let Ok(layout): Result<IDWriteTextLayout, _> =
-                self.dwrite.CreateTextLayout(&wide, &fmt, max_width, 4000.0)
+            let Ok(layout): Result<IDWriteTextLayout, _> = self.dwrite.CreateTextLayout(&wide, &fmt, max_width, 4000.0)
             else {
                 return (text.len() as f32 * size * 0.55, size * 1.3);
             };
@@ -192,7 +191,11 @@ impl D2DContext {
                 dashCap: D2D1_CAP_STYLE_ROUND,
                 lineJoin: D2D1_LINE_JOIN_ROUND,
                 miterLimit: 4.0,
-                dashStyle: if dashed { D2D1_DASH_STYLE_CUSTOM } else { D2D1_DASH_STYLE_SOLID },
+                dashStyle: if dashed {
+                    D2D1_DASH_STYLE_CUSTOM
+                } else {
+                    D2D1_DASH_STYLE_SOLID
+                },
                 dashOffset: 0.0,
             };
             let dashes = [4.0f32, 4.0f32];
@@ -250,11 +253,10 @@ impl LayeredSurface {
                 ..Default::default()
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-                .map_err(|e| {
-                    let _ = DeleteDC(dc);
-                    format!("CreateDIBSection: {e}")
-                })?;
+            let bitmap = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(|e| {
+                let _ = DeleteDC(dc);
+                format!("CreateDIBSection: {e}")
+            })?;
             let old_obj = SelectObject(dc, HGDIOBJ(bitmap.0));
 
             let props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -306,9 +308,7 @@ impl LayeredSurface {
             bottom: self.height,
         };
         unsafe {
-            self.rt
-                .BindDC(self.dc, &bound)
-                .map_err(|e| format!("BindDC: {e}"))?;
+            self.rt.BindDC(self.dc, &bound).map_err(|e| format!("BindDC: {e}"))?;
             let target: ID2D1RenderTarget = self.rt.cast().map_err(|e| format!("cast rt: {e}"))?;
             target.BeginDraw();
             target.Clear(Some(&to_d2d_color(Rgba::CLEAR)));
@@ -354,9 +354,7 @@ impl LayeredSurface {
             bottom: self.height,
         };
         unsafe {
-            self.rt
-                .BindDC(self.dc, &bound)
-                .map_err(|e| format!("BindDC: {e}"))?;
+            self.rt.BindDC(self.dc, &bound).map_err(|e| format!("BindDC: {e}"))?;
             let target: ID2D1RenderTarget = self.rt.cast().map_err(|e| format!("cast rt: {e}"))?;
             target.BeginDraw();
             target.Clear(Some(&to_d2d_color(Rgba::BLACK)));
@@ -473,7 +471,9 @@ impl<'a> Canvas<'a> {
             })
             .collect();
         unsafe {
-            let Ok(coll) = self.rt.CreateGradientStopCollection(&d_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            let Ok(coll) = self
+                .rt
+                .CreateGradientStopCollection(&d_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
             else {
                 return;
             };
@@ -500,7 +500,10 @@ impl<'a> Canvas<'a> {
     pub fn draw_line(&self, a: [f32; 2], b: [f32; 2], c: Rgba, width: f32, dashed: bool) {
         if let Some(brush) = self.brush(c) {
             let style = self.ctx.round_stroke(dashed);
-            unsafe { self.rt.DrawLine(pt(a[0], a[1]), pt(b[0], b[1]), &brush, width, style.as_ref()) };
+            unsafe {
+                self.rt
+                    .DrawLine(pt(a[0], a[1]), pt(b[0], b[1]), &brush, width, style.as_ref())
+            };
         }
     }
 
@@ -543,7 +546,9 @@ impl<'a> Canvas<'a> {
             })
             .collect();
         unsafe {
-            let Ok(coll) = self.rt.CreateGradientStopCollection(&d_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            let Ok(coll) = self
+                .rt
+                .CreateGradientStopCollection(&d_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
             else {
                 return;
             };
@@ -571,7 +576,20 @@ impl<'a> Canvas<'a> {
         align_v: AlignV,
         wrap: bool,
     ) {
-        self.draw_text_custom(text, x, y, w, h, style.size(), style.weight(), style.is_mono(), c, align_h, align_v, wrap);
+        self.draw_text_custom(
+            text,
+            x,
+            y,
+            w,
+            h,
+            style.size(),
+            style.weight(),
+            style.is_mono(),
+            c,
+            align_h,
+            align_v,
+            wrap,
+        );
     }
 
     pub fn draw_text_custom(
@@ -699,7 +717,13 @@ pub fn window_outer_size(client_w: i32, client_h: i32, style: WINDOW_STYLE, ex_s
 pub fn work_area() -> RECT {
     let mut rc = RECT::default();
     unsafe {
-        if SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut rc as *mut RECT as *mut _), Default::default()).is_ok()
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut rc as *mut RECT as *mut _),
+            Default::default(),
+        )
+        .is_ok()
             && rc.right > rc.left
             && rc.bottom > rc.top
         {
@@ -781,7 +805,12 @@ fn find_ico_paths() -> Vec<std::path::PathBuf> {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        out.push(cwd.join("clients").join("windows").join("packaging").join("freefall.ico"));
+        out.push(
+            cwd.join("clients")
+                .join("windows")
+                .join("packaging")
+                .join("freefall.ico"),
+        );
         out.push(cwd.join("packaging").join("freefall.ico"));
     }
     out

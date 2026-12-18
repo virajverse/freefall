@@ -88,10 +88,8 @@ pub fn validate_base_url(raw: &str) -> Result<String, String> {
     }
     if let Some(rest) = url.strip_prefix("http://") {
         let host = rest.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
-        let is_local = host.eq_ignore_ascii_case("localhost")
-            || host == "127.0.0.1"
-            || host == "::1"
-            || host == "[::1]";
+        let is_local =
+            host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]";
         if is_local || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").as_deref() == Ok("1") {
             return Ok(url);
         }
@@ -127,10 +125,8 @@ pub fn user_config_path() -> PathBuf {
 
 #[cfg(windows)]
 pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
-    use windows::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
-    };
     use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
     use windows::core::w;
 
     const ENTROPY: &[u8] = b"freefall-windows-app-keys-v1";
@@ -162,10 +158,8 @@ pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(windows)]
 pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
-    use windows::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
-    };
     use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData};
 
     const ENTROPY: &[u8] = b"freefall-windows-app-keys-v1";
     let src = CRYPT_INTEGER_BLOB {
@@ -178,16 +172,8 @@ pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     };
     let mut out = CRYPT_INTEGER_BLOB::default();
     unsafe {
-        CryptUnprotectData(
-            &src,
-            None,
-            Some(&ent),
-            None,
-            None,
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out,
-        )
-        .map_err(|e| format!("CryptUnprotectData: {e}"))?;
+        CryptUnprotectData(&src, None, Some(&ent), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            .map_err(|e| format!("CryptUnprotectData: {e}"))?;
         let slice = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(out.pbData as *mut _)));
         Ok(slice)
@@ -329,8 +315,9 @@ pub fn write_brain_settings(values: &[(&str, &str)], path: Option<&Path>) -> Res
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let existing = std::fs::read_to_string(&p)
-        .unwrap_or_else(|_| "# Freefall settings (written by the Freefall Windows app; API keys never go here).\n".into());
+    let existing = std::fs::read_to_string(&p).unwrap_or_else(|_| {
+        "# Freefall settings (written by the Freefall Windows app; API keys never go here).\n".into()
+    });
     let mut pending: BTreeMap<String, String> = values
         .iter()
         .filter(|(_, v)| !v.is_empty())
@@ -348,9 +335,7 @@ pub fn write_brain_settings(values: &[(&str, &str)], path: Option<&Path>) -> Res
             }
             in_table = true;
         }
-        if !in_table
-            && let Some((lhs, _)) = trimmed.split_once('=')
-        {
+        if !in_table && let Some((lhs, _)) = trimmed.split_once('=') {
             let key = lhs.trim();
             if let Some(v) = pending.remove(key) {
                 out.push(format!("{key} = \"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")));

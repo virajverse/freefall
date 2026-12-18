@@ -10,7 +10,9 @@ use freefall_client_core::draw_geometry::Rect;
 use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry;
 
 use super::d2d::{AlignH, AlignV, Canvas};
-use super::theme::{Rgba, TypeStyle, gradient_colors, palette, radius, reduce_motion, state_dot_color, surface_fill, surface_stroke};
+use super::theme::{
+    Rgba, TypeStyle, gradient_colors, palette, radius, reduce_motion, state_dot_color, surface_fill, surface_stroke,
+};
 
 pub fn drop_geometry(canvas: &Canvas, x: f32, y: f32, size: f32) -> Option<ID2D1PathGeometry> {
     let k = size / 28.0;
@@ -165,8 +167,20 @@ pub fn paint_drop(
             );
         }
         BuddyState::Done => {
-            canvas.draw_line([cx - 3.2 * ek, cy + 0.3 * ek], [cx - 0.8 * ek, cy + 2.7 * ek], Rgba::WHITE, 1.8 * ek, false);
-            canvas.draw_line([cx - 0.8 * ek, cy + 2.7 * ek], [cx + 3.5 * ek, cy - 2.3 * ek], Rgba::WHITE, 1.8 * ek, false);
+            canvas.draw_line(
+                [cx - 3.2 * ek, cy + 0.3 * ek],
+                [cx - 0.8 * ek, cy + 2.7 * ek],
+                Rgba::WHITE,
+                1.8 * ek,
+                false,
+            );
+            canvas.draw_line(
+                [cx - 0.8 * ek, cy + 2.7 * ek],
+                [cx + 3.5 * ek, cy - 2.3 * ek],
+                Rgba::WHITE,
+                1.8 * ek,
+                false,
+            );
         }
         _ => {}
     }
@@ -221,7 +235,8 @@ pub fn paint_overlay_buddy(
         }
     }
 
-    let on_screen = tip_x >= -60.0 && tip_y >= -60.0 && tip_x <= screen_w as f32 + 60.0 && tip_y <= screen_h as f32 + 60.0;
+    let on_screen =
+        tip_x >= -60.0 && tip_y >= -60.0 && tip_x <= screen_w as f32 + 60.0 && tip_y <= screen_h as f32 + 60.0;
     if !model.visible || !on_screen {
         return (None, None, None, None);
     }
@@ -258,7 +273,12 @@ pub fn paint_overlay_buddy(
             dark,
         );
         let to_global = |r: Rect| [r[0] + origin_x, r[1] + origin_y, r[2], r[3]];
-        return (Some(to_global(pr)), None, Some(to_global(cancel_r)), Some(to_global(now_r)));
+        return (
+            Some(to_global(pr)),
+            None,
+            Some(to_global(cancel_r)),
+            Some(to_global(now_r)),
+        );
     } else if model.state != BuddyState::Idle && !model.label_text.is_empty() {
         let (pr, stop_r) = paint_label_pill(canvas, pill_center, model.state, &model.label_text, pose.time, dark);
         let to_global = |r: Rect| [r[0] + origin_x, r[1] + origin_y, r[2], r[3]];
@@ -276,13 +296,9 @@ pub fn paint_label_pill(
     time_s: f64,
     dark: bool,
 ) -> (Rect, Rect) {
-    let (tw, _) = canvas.ctx.measure_text(
-        text,
-        TypeStyle::Label.size(),
-        TypeStyle::Label.weight(),
-        false,
-        240.0,
-    );
+    let (tw, _) = canvas
+        .ctx
+        .measure_text(text, TypeStyle::Label.size(), TypeStyle::Label.weight(), false, 240.0);
     let h = 26.0f32;
     let w = 10.0 + 6.0 + 7.0 + tw + 7.0 + 18.0 + 4.0;
     let x = center[0] - w / 2.0;
@@ -345,8 +361,16 @@ pub fn paint_confirm_pill(
         false,
         100.0,
     );
-    let (can_tw, _) = canvas.ctx.measure_text("Cancel", TypeStyle::Label.size(), TypeStyle::Label.weight(), false, 100.0);
-    let (now_tw, _) = canvas.ctx.measure_text("Now", TypeStyle::Label.size(), TypeStyle::Label.weight(), false, 100.0);
+    let (can_tw, _) = canvas.ctx.measure_text(
+        "Cancel",
+        TypeStyle::Label.size(),
+        TypeStyle::Label.weight(),
+        false,
+        100.0,
+    );
+    let (now_tw, _) = canvas
+        .ctx
+        .measure_text("Now", TypeStyle::Label.size(), TypeStyle::Label.weight(), false, 100.0);
     let cancel_w = can_tw + 18.0;
     let now_w = now_tw + 18.0;
     let h = 34.0f32;
@@ -431,12 +455,41 @@ pub fn paint_confirm_pill(
     cur += 9.0;
 
     let cancel_r = [cur as f64, (cy - 11.0) as f64, cancel_w as f64, 22.0];
-    canvas.fill_round_rect(cur, cy - 11.0, cancel_w, 22.0, 11.0, palette::INK.resolve(dark).with_alpha(0.08));
-    canvas.draw_text("Cancel", cur, cy - 11.0, cancel_w, 22.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Center, AlignV::Center, false);
+    canvas.fill_round_rect(
+        cur,
+        cy - 11.0,
+        cancel_w,
+        22.0,
+        11.0,
+        palette::INK.resolve(dark).with_alpha(0.08),
+    );
+    canvas.draw_text(
+        "Cancel",
+        cur,
+        cy - 11.0,
+        cancel_w,
+        22.0,
+        TypeStyle::Label,
+        palette::INK.resolve(dark),
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
     cur += cancel_w + 4.0;
 
     let now_r = [cur as f64, (cy - 11.0) as f64, now_w as f64, 22.0];
-    canvas.draw_text("Now", cur, cy - 11.0, now_w, 22.0, TypeStyle::Label, palette::CANOPY.resolve(dark), AlignH::Center, AlignV::Center, false);
+    canvas.draw_text(
+        "Now",
+        cur,
+        cy - 11.0,
+        now_w,
+        22.0,
+        TypeStyle::Label,
+        palette::CANOPY.resolve(dark),
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 
     ([x as f64, y as f64, w as f64, h as f64], cancel_r, now_r)
 }
@@ -464,11 +517,24 @@ pub fn paint_speech_bubble(
     let w = (tw.max(24.0).min(216.0)) + 24.0;
     let h = th.clamp(20.0, 96.0) + 18.0;
     let flip = buddy_center[0] + 24.0 + 240.0 > screen_width;
-    let x = if flip { buddy_center[0] - 24.0 - w } else { buddy_center[0] + 24.0 };
+    let x = if flip {
+        buddy_center[0] - 24.0 - w
+    } else {
+        buddy_center[0] + 24.0
+    };
     let y = buddy_center[1] - h / 2.0 - 4.0 * (1.0 - alpha);
     let r = radius::BUBBLE.min(h / 2.0);
     let (stroke_c, stroke_w) = surface_stroke(dark);
-    canvas.floating_surface(x, y, w, h, r, surface_fill(dark).with_alpha(alpha), stroke_c.with_alpha(alpha), stroke_w);
+    canvas.floating_surface(
+        x,
+        y,
+        w,
+        h,
+        r,
+        surface_fill(dark).with_alpha(alpha),
+        stroke_c.with_alpha(alpha),
+        stroke_w,
+    );
 
     let text_c = if bubble.style == BubbleStyle::Transcript {
         palette::INK2.resolve(dark)
@@ -476,5 +542,16 @@ pub fn paint_speech_bubble(
         palette::INK.resolve(dark)
     }
     .with_alpha(alpha);
-    canvas.draw_text(&shown, x + 12.0, y + 9.0, w - 24.0, h - 18.0, TypeStyle::Bubble, text_c, AlignH::Left, AlignV::Center, true);
+    canvas.draw_text(
+        &shown,
+        x + 12.0,
+        y + 9.0,
+        w - 24.0,
+        h - 18.0,
+        TypeStyle::Bubble,
+        text_c,
+        AlignH::Left,
+        AlignV::Center,
+        true,
+    );
 }

@@ -1,4 +1,4 @@
-"""Freefall Neural Text-to-Speech backend (Edge-TTS + Local HTTP Server + Windows SAPI).
+"""Freefall Text-to-Speech backend (Edge-TTS, OpenAI Realtime, local server, SAPI).
 
 Zero API key required for Microsoft Edge Neural voices (`edge-tts`, 322+ voices
 including English & Hindi/Hinglish), plus offline Windows SAPI fallback and
@@ -9,15 +9,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import importlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
 import uuid
+import wave
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
+
+import certifi
+from websockets.asyncio.client import connect
+
+from ..config import ws_proxy
 
 DEFAULT_VOICE = "en-US-ChristopherNeural"
 DEFAULT_SERVER_URL = "http://127.0.0.1:5050"
@@ -70,10 +80,30 @@ def status_info() -> dict[str, Any]:
 
 
 def install_deps() -> tuple[bool, str]:
-    cmd = [sys.executable, "-m", "pip", "install", "--quiet", "edge-tts>=7.0.0", "SpeechRecognition>=3.10.0"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    status = status_info()
+    if status["edge_tts"] and status["speech_recognition"]:
+        return True, "Edge-TTS and Free Google STT are already installed."
+    if sys.prefix == sys.base_prefix:
+        return False, "The bundled/system Python is not modified at runtime. Reinstall Freefall to repair its bundled voice engines."
+
+    project_root = Path(__file__).resolve().parents[3]
+    if (project_root / "pyproject.toml").is_file():
+        cwd = project_root
+        cmd = [sys.executable, "-m", "pip", "install", "--quiet", "-e", ".[windows-voice]"]
+    else:
+        return False, "Run the setup-brain.ps1 from this portable release to repair its voice engines."
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
     if proc.returncode == 0:
-        return True, "Installed edge-tts and SpeechRecognition in Brain venv."
+        importlib.invalidate_caches()
+        status = status_info()
+        if status["edge_tts"] and status["speech_recognition"]:
+            return True, "Edge-TTS and Free Google STT are ready in the Brain venv."
+        missing = []
+        if not status["edge_tts"]:
+            missing.append("Edge-TTS")
+        if not status["speech_recognition"]:
+            missing.append("Free Google STT")
+        return False, "Package install returned success, but import verification failed for " + " and ".join(missing) + "."
     msg = (proc.stderr or proc.stdout or "pip install failed").strip()
     return False, msg[-300:]
 
@@ -125,36 +155,177 @@ def synthesize_local_server_mp3(text: str, voice: str, rate: str, pitch: str, se
         out_path.write_bytes(resp.content)
 
 
-def synthesize_sapi_wav(text: str, rate_pct: int, out_path: Path) -> None:
+def synthesize_sapi_wav(text: str, rate_pct: int, out_path: Path, voice: str = "") -> None:
     """Offline Windows SAPI WAV synthesis using PowerShell System.Speech (0 external deps)."""
     if sys.platform != "win32":
         raise RuntimeError("Windows SAPI unavailable on non-Windows platform")
+    system_root = os.environ.get("SystemRoot")
+    if not system_root:
+        raise RuntimeError("Windows system folder is unavailable.")
+    powershell = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if not powershell.is_file():
+        raise RuntimeError("Windows PowerShell is unavailable for SAPI synthesis.")
     clean = clean_text_for_speech(text)
     if not clean:
         raise ValueError("empty text")
     sapi_rate = max(-10, min(10, round(rate_pct / 10)))
+    selected = (voice or "").strip().replace("'", "''")
+    select_voice = (
+        f"$voice = $s.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Name -eq '{selected}' }} | Select-Object -First 1; "
+        "if ($null -eq $voice) { throw 'The selected Windows speech voice is not installed.' }; "
+        f"$s.SelectVoice('{selected}'); "
+        if selected
+        else ""
+    )
     ps_script = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        f"$s.Rate = {sapi_rate}; "
+        + select_voice
+        + f" $s.Rate = {sapi_rate}; "
         f"$s.SetOutputToWaveFile('{str(out_path).replace(chr(39), chr(39)*2)}'); "
         f"$s.Speak('{clean.replace(chr(39), chr(39)*2)}'); "
         "$s.Dispose()"
     )
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+        [str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", "-"],
+        input=ps_script,
         capture_output=True,
         text=True,
         creationflags=flags,
     )
-    if proc.returncode != 0 or not out_path.is_file():
+    if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or "SAPI synthesis failed")
+    try:
+        with out_path.open("rb") as audio_file:
+            header = audio_file.read(12)
+            audio_file.seek(0, os.SEEK_END)
+            size = audio_file.tell()
+    except OSError:
+        raise RuntimeError("SAPI did not create an audio file.") from None
+    if size <= 44 or not header.startswith(b"RIFF") or header[8:12] != b"WAVE":
+        raise RuntimeError("SAPI returned an invalid WAV file.")
 
 
 def _rate_to_pct(rate: str) -> int:
     m = re.match(r"^([+-]?\d+)%?$", (rate or "+0%").strip())
     return int(m.group(1)) if m else 0
+
+
+async def synthesize_openai_wav(text: str, voice: str, rate: str, api_key: str, out_path: Path) -> None:
+    """Synthesize with the Realtime API and save verified 24 kHz mono PCM."""
+    key = (api_key or "").strip()
+    if not key:
+        raise RuntimeError("OpenAI spoken replies need an OpenAI API key.")
+    allowed = {"alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"}
+    selected_voice = voice if voice in allowed else "alloy"
+    speed = min(1.5, max(0.25, 1.0 + _rate_to_pct(rate) / 100.0))
+    clean = clean_text_for_speech(text)[:4000]
+    if not clean:
+        raise ValueError("empty text")
+    url = "wss://api.openai.com/v1/realtime?" + urlencode({"model": "gpt-realtime-2.1-mini"})
+    ssl_context = ssl.create_default_context(cafile=certifi.where())
+    total_audio = 0
+    transcript_parts: list[str] = []
+    audio_started = False
+    response_completed = False
+    session_config = {
+        "type": "session.update",
+        "session": {
+            "type": "realtime",
+            "instructions": "Read the user's provided text verbatim. Do not add, omit, or change words.",
+            "output_modalities": ["audio"],
+            "audio": {
+                "output": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "voice": selected_voice,
+                    "speed": speed,
+                }
+            },
+        },
+    }
+    speech_item = {
+        "type": "conversation.item.create",
+        "item": {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": clean}],
+        },
+    }
+    response_request = {"type": "response.create", "response": {"output_modalities": ["audio"]}}
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        async with connect(
+            url,
+            ssl=ssl_context,
+            additional_headers={"Authorization": f"Bearer {key}"},
+            max_size=2 << 20,
+            open_timeout=20,
+            close_timeout=5,
+            proxy=ws_proxy(url),
+        ) as ws:
+            await ws.send(json.dumps(session_config, separators=(",", ":")))
+            while True:
+                try:
+                    event = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+                except asyncio.TimeoutError as exc:
+                    raise RuntimeError("OpenAI Realtime session setup timed out.") from exc
+                if event.get("type") == "session.updated":
+                    break
+                if event.get("type") == "error":
+                    code = (event.get("error") or {}).get("code") or "session_error"
+                    raise RuntimeError(f"OpenAI Realtime rejected the voice session ({code}).")
+
+            await ws.send(json.dumps(speech_item, separators=(",", ":")))
+            await ws.send(json.dumps(response_request, separators=(",", ":")))
+            with wave.open(str(out_path), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(24000)
+                while True:
+                    try:
+                        event = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
+                    except asyncio.TimeoutError as exc:
+                        raise RuntimeError("OpenAI Realtime voice response timed out.") from exc
+                    kind = event.get("type")
+                    if kind == "response.output_audio.delta":
+                        chunk = base64.b64decode(event.get("delta") or "", validate=True)
+                        if len(chunk) % 2:
+                            raise RuntimeError("OpenAI Realtime returned invalid PCM audio.")
+                        total_audio += len(chunk)
+                        if total_audio > 64 * 1024 * 1024:
+                            raise RuntimeError("OpenAI Realtime voice response exceeded the 64 MiB limit.")
+                        if chunk:
+                            wav.writeframesraw(chunk)
+                            audio_started = True
+                    elif kind == "response.output_audio_transcript.delta":
+                        transcript_parts.append(str(event.get("delta") or ""))
+                    elif kind == "response.output_audio_transcript.done":
+                        transcript = str(event.get("transcript") or "")
+                        if transcript:
+                            transcript_parts = [transcript]
+                    elif kind == "response.done":
+                        response = event.get("response") or {}
+                        if response.get("status") != "completed":
+                            raise RuntimeError("OpenAI Realtime did not complete the voice response.")
+                        response_completed = True
+                        break
+                    elif kind == "error":
+                        code = (event.get("error") or {}).get("code") or "response_error"
+                        raise RuntimeError(f"OpenAI Realtime voice response failed ({code}).")
+        spoken = " ".join("".join(transcript_parts).split())
+        expected_words = re.findall(r"\w+", clean.casefold(), flags=re.UNICODE)
+        spoken_words = re.findall(r"\w+", spoken.casefold(), flags=re.UNICODE)
+        if not response_completed or not audio_started:
+            raise RuntimeError("OpenAI Realtime returned no completed speech audio.")
+        if not spoken_words or spoken_words != expected_words:
+            raise RuntimeError("OpenAI Realtime speech did not match the requested text; using offline voice.")
+    except Exception:
+        try:
+            out_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 async def synthesize_one(req: dict[str, Any]) -> dict[str, Any]:
@@ -163,18 +334,26 @@ async def synthesize_one(req: dict[str, Any]) -> dict[str, Any]:
         return {"id": req.get("id"), "ok": False, "error": "empty text"}
 
     engine = str(req.get("engine") or "edge").strip().lower()
-    voice = str(req.get("voice") or DEFAULT_VOICE).strip()
+    voice = str(req.get("voice") or "").strip()
+    if engine != "system" and not voice:
+        voice = DEFAULT_VOICE
     rate = str(req.get("rate") or "+0%").strip()
     pitch = str(req.get("pitch") or "+0Hz").strip()
     server_url = str(req.get("server_url") or DEFAULT_SERVER_URL).strip()
+    api_key = str(req.get("api_key") or "")
     out_dir = Path(tempfile.gettempdir()) / "freefall_tts"
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = f"ff_{uuid.uuid4().hex[:10]}"
 
     try:
+        if engine == "openai":
+            wav_path = out_dir / f"{stem}.wav"
+            await synthesize_openai_wav(text, voice, rate, api_key, wav_path)
+            return {"id": req.get("id"), "ok": True, "path": str(wav_path), "engine": "openai"}
+
         if engine == "system":
             wav_path = out_dir / f"{stem}.wav"
-            await asyncio.to_thread(synthesize_sapi_wav, text, _rate_to_pct(rate), wav_path)
+            await asyncio.to_thread(synthesize_sapi_wav, text, _rate_to_pct(rate), wav_path, voice)
             return {"id": req.get("id"), "ok": True, "path": str(wav_path), "engine": "system"}
 
         if engine in {"local-server", "viraj-server"}:
@@ -246,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--voice", default=DEFAULT_VOICE)
     p.add_argument("--rate", default="+0%")
     p.add_argument("--pitch", default="+0Hz")
-    p.add_argument("--engine", default="edge", choices=["edge", "local-server", "viraj-server", "system"])
+    p.add_argument("--engine", default="edge", choices=["edge", "local-server", "viraj-server", "system", "openai"])
     p.add_argument("--server-url", default=DEFAULT_SERVER_URL)
     args = p.parse_args(argv)
 

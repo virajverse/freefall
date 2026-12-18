@@ -20,7 +20,11 @@ pub fn paint_share_art(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, private_
     canvas.fill_circle(mx + 38.0, my + 14.0, 4.0, Rgba::from_hex(0x28C840, 1.0));
 
     let label = if private_mode {
-        if app_name.is_empty() { "Private mode: one app".into() } else { format!("Only {app_name} shared") }
+        if app_name.is_empty() {
+            "Private mode: one app".into()
+        } else {
+            format!("Only {app_name} shared")
+        }
     } else {
         "Whole screen shared".into()
     };
@@ -64,23 +68,64 @@ pub fn paint_share_art(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, private_
 pub fn paint_permissions_art(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, has_mic: bool, dark: bool) {
     paint_altitude_stage(canvas, x, y, w, h, radius::CARD);
     let items = [
-        ("Screen capture (Windows.Graphics.Capture)", true, "Ready — no prompt needed"),
+        (
+            "Screen capture (Windows.Graphics.Capture)",
+            true,
+            "Ready — no prompt needed",
+        ),
         ("Accessibility (UI Automation)", true, "Ready — reads controls safely"),
         ("Input & Esc×2 safety hooks", true, "Ready — normal & elevated note"),
         (
             "Microphone",
             has_mic,
-            if has_mic { "Detected on Windows" } else { "No mic detected (type still works)" },
+            if has_mic {
+                "Detected on Windows"
+            } else {
+                "No mic detected (type still works)"
+            },
         ),
     ];
     let row_h = (h - 24.0) / items.len() as f32;
     for (i, (name, ok, desc)) in items.iter().enumerate() {
         let ry = y + 12.0 + i as f32 * row_h;
-        canvas.fill_round_rect(x + 16.0, ry + 3.0, w - 32.0, row_h - 6.0, 8.0, palette::SURFACE.resolve(dark).with_alpha(0.92));
-        let dot = if *ok { palette::LANDED.resolve(dark) } else { palette::HOLD.resolve(dark) };
+        canvas.fill_round_rect(
+            x + 16.0,
+            ry + 3.0,
+            w - 32.0,
+            row_h - 6.0,
+            8.0,
+            palette::SURFACE.resolve(dark).with_alpha(0.92),
+        );
+        let dot = if *ok {
+            palette::LANDED.resolve(dark)
+        } else {
+            palette::HOLD.resolve(dark)
+        };
         canvas.fill_circle(x + 32.0, ry + row_h / 2.0, 5.0, dot);
-        canvas.draw_text(name, x + 46.0, ry + 6.0, w - 160.0, 16.0, TypeStyle::Label, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-        canvas.draw_text(desc, x + 46.0, ry + 22.0, w - 80.0, 14.0, TypeStyle::Caption, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text(
+            name,
+            x + 46.0,
+            ry + 6.0,
+            w - 160.0,
+            16.0,
+            TypeStyle::Label,
+            palette::INK.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
+        canvas.draw_text(
+            desc,
+            x + 46.0,
+            ry + 22.0,
+            w - 80.0,
+            14.0,
+            TypeStyle::Caption,
+            palette::INK2.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
     }
 }
 
@@ -91,18 +136,77 @@ pub fn paint_practice_stage(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, ste
     let cw = w - 72.0;
     let ch = h - 40.0;
     canvas.floating_surface(cx, cy, cw, ch, 12.0, Rgba::WHITE, Rgba::BLACK.with_alpha(0.12), 0.75);
-    canvas.draw_text("Practice: Directory", cx + 16.0, cy + 14.0, cw - 32.0, 22.0, TypeStyle::Title, Rgba::from_hex(0x15171C, 1.0), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        "Practice: Directory",
+        cx + 16.0,
+        cy + 14.0,
+        cw - 32.0,
+        22.0,
+        TypeStyle::Title,
+        Rgba::from_hex(0x15171C, 1.0),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
     let query = if step_idx >= 1 { "Jev" } else { "Search" };
-    let q_col = if step_idx >= 1 { Rgba::from_hex(0x15171C, 1.0) } else { Rgba::from_hex(0x8C919C, 1.0) };
-    canvas.fill_round_rect(cx + 16.0, cy + 48.0, cw - 110.0, 28.0, 7.0, Rgba::from_hex(0xF2F3F5, 1.0));
-    canvas.draw_text(query, cx + 26.0, cy + 48.0, cw - 130.0, 28.0, TypeStyle::Body, q_col, AlignH::Left, AlignV::Center, false);
+    let q_col = if step_idx >= 1 {
+        Rgba::from_hex(0x15171C, 1.0)
+    } else {
+        Rgba::from_hex(0x8C919C, 1.0)
+    };
+    canvas.fill_round_rect(
+        cx + 16.0,
+        cy + 48.0,
+        cw - 110.0,
+        28.0,
+        7.0,
+        Rgba::from_hex(0xF2F3F5, 1.0),
+    );
+    canvas.draw_text(
+        query,
+        cx + 26.0,
+        cy + 48.0,
+        cw - 130.0,
+        28.0,
+        TypeStyle::Body,
+        q_col,
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
 
     let bx = cx + cw - 86.0;
     canvas.fill_round_rect(bx, cy + 48.0, 70.0, 28.0, 7.0, Rgba::from_hex(0xFF6233, 1.0));
-    canvas.draw_text("Search", bx, cy + 48.0, 70.0, 28.0, TypeStyle::Label, Rgba::WHITE, AlignH::Center, AlignV::Center, false);
+    canvas.draw_text(
+        "Search",
+        bx,
+        cy + 48.0,
+        70.0,
+        28.0,
+        TypeStyle::Label,
+        Rgba::WHITE,
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
     if step_idx >= 2 {
         canvas.stroke_round_rect(bx - 3.0, cy + 45.0, 76.0, 34.0, 9.0, palette::CANOPY.resolve(dark), 2.5);
     }
-    let res = if step_idx >= 2 { "Found Jev — 1 result" } else { "Try “Search the directory for Jev”" };
-    canvas.draw_text(res, cx + 16.0, cy + 92.0, cw - 32.0, 24.0, TypeStyle::Mono, Rgba::from_hex(0x5A606C, 1.0), AlignH::Left, AlignV::Center, false);
+    let res = if step_idx >= 2 {
+        "Found Jev — 1 result"
+    } else {
+        "Try “Search the directory for Jev”"
+    };
+    canvas.draw_text(
+        res,
+        cx + 16.0,
+        cy + 92.0,
+        cw - 32.0,
+        24.0,
+        TypeStyle::Mono,
+        Rgba::from_hex(0x5A606C, 1.0),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
 }

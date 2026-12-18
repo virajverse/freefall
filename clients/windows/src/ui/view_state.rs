@@ -38,7 +38,11 @@ impl MenuBarActivity {
     }
 
     pub fn is_active(self) -> bool {
-        self.microphone_open || matches!(self.label, BuddyState::Thinking | BuddyState::Working | BuddyState::Waiting)
+        self.microphone_open
+            || matches!(
+                self.label,
+                BuddyState::Thinking | BuddyState::Working | BuddyState::Waiting
+            )
     }
 }
 

@@ -8,16 +8,13 @@ use freefall_client_core::buddy::BuddyState;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GetClientRect, KillTimer, RegisterClassW,
-    SW_SHOW, SetTimer, ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GetClientRect, KillTimer, RegisterClassW, SW_SHOW, SetTimer,
+    ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::w;
 
 use super::buddy_paint::{paint_drop, paint_label_pill};
-use super::d2d::{
-    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, style_window_frame, with_d2d,
-};
+use super::d2d::{AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, style_window_frame, with_d2d};
 use super::state::active_theme_mode;
 use super::theme::{Rgba, TypeStyle, palette, radius, resolve_dark};
 
@@ -78,17 +75,78 @@ pub fn paint_demo_stage(canvas: &Canvas, w: f32, h: f32, time_s: f64, dark: bool
 
     let cx = w / 2.0 - 220.0;
     let cy = top_h / 2.0 - 95.0;
-    canvas.floating_surface(cx, cy, 360.0, 190.0, 12.0, Rgba::WHITE, Rgba::BLACK.with_alpha(0.1), 0.75);
+    canvas.floating_surface(
+        cx,
+        cy,
+        360.0,
+        190.0,
+        12.0,
+        Rgba::WHITE,
+        Rgba::BLACK.with_alpha(0.1),
+        0.75,
+    );
     canvas.fill_circle(cx + 22.0, cy + 20.0, 5.5, Rgba::from_hex(0xFF5F57, 1.0));
     canvas.fill_circle(cx + 39.0, cy + 20.0, 5.5, Rgba::from_hex(0xFEBC2E, 1.0));
     canvas.fill_circle(cx + 56.0, cy + 20.0, 5.5, Rgba::from_hex(0x28C840, 1.0));
-    canvas.draw_text("Directory", cx + 16.0, cy + 36.0, 200.0, 22.0, TypeStyle::Title, Rgba::from_hex(0x15171C, 1.0), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        "Directory",
+        cx + 16.0,
+        cy + 36.0,
+        200.0,
+        22.0,
+        TypeStyle::Title,
+        Rgba::from_hex(0x15171C, 1.0),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
     canvas.fill_round_rect(cx + 16.0, cy + 66.0, 220.0, 26.0, 7.0, Rgba::WHITE);
-    canvas.stroke_round_rect(cx + 16.0, cy + 66.0, 220.0, 26.0, 7.0, Rgba::BLACK.with_alpha(0.18), 0.75);
-    canvas.draw_text("Search", cx + 26.0, cy + 66.0, 180.0, 26.0, TypeStyle::Body, Rgba::from_hex(0x8C919C, 1.0), AlignH::Left, AlignV::Center, false);
+    canvas.stroke_round_rect(
+        cx + 16.0,
+        cy + 66.0,
+        220.0,
+        26.0,
+        7.0,
+        Rgba::BLACK.with_alpha(0.18),
+        0.75,
+    );
+    canvas.draw_text(
+        "Search",
+        cx + 26.0,
+        cy + 66.0,
+        180.0,
+        26.0,
+        TypeStyle::Body,
+        Rgba::from_hex(0x8C919C, 1.0),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
     canvas.fill_round_rect(cx + 244.0, cy + 66.0, 76.0, 26.0, 7.0, Rgba::from_hex(0xF2F3F5, 1.0));
-    canvas.draw_text("Search", cx + 244.0, cy + 66.0, 76.0, 26.0, TypeStyle::Headline, Rgba::from_hex(0x15171C, 1.0), AlignH::Center, AlignV::Center, false);
-    canvas.draw_text("No search yet", cx + 16.0, cy + 106.0, 240.0, 18.0, TypeStyle::Mono, Rgba::from_hex(0x5A606C, 1.0), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        "Search",
+        cx + 244.0,
+        cy + 66.0,
+        76.0,
+        26.0,
+        TypeStyle::Headline,
+        Rgba::from_hex(0x15171C, 1.0),
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
+    canvas.draw_text(
+        "No search yet",
+        cx + 16.0,
+        cy + 106.0,
+        240.0,
+        18.0,
+        TypeStyle::Mono,
+        Rgba::from_hex(0x5A606C, 1.0),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
 
     // Bottom half: 7 Buddy state cards
     canvas.fill_rect(0.0, top_h, w, h - top_h, palette::SURFACE_SUNKEN.resolve(dark));
@@ -107,8 +165,23 @@ pub fn paint_demo_stage(canvas: &Canvas, w: f32, h: f32, time_s: f64, dark: bool
         let sx = 16.0 + idx as f32 * (card_w + 12.0);
         let sy = top_h + 16.0;
         canvas.fill_round_rect(sx, sy, card_w, card_h, radius::CARD, palette::SURFACE.resolve(dark));
-        canvas.stroke_round_rect(sx, sy, card_w, card_h, radius::CARD, palette::HAIRLINE.resolve(dark), 0.75);
-        canvas.fill_round_rect(sx + 1.0, sy + 1.0, card_w - 2.0, card_h - 62.0, radius::CARD - 1.0, palette::SURFACE_SUNKEN.resolve(dark));
+        canvas.stroke_round_rect(
+            sx,
+            sy,
+            card_w,
+            card_h,
+            radius::CARD,
+            palette::HAIRLINE.resolve(dark),
+            0.75,
+        );
+        canvas.fill_round_rect(
+            sx + 1.0,
+            sy + 1.0,
+            card_w - 2.0,
+            card_h - 62.0,
+            radius::CARD - 1.0,
+            palette::SURFACE_SUNKEN.resolve(dark),
+        );
         let drop_size = 40.0;
         paint_drop(
             canvas,
@@ -128,8 +201,30 @@ pub fn paint_demo_stage(canvas: &Canvas, w: f32, h: f32, time_s: f64, dark: bool
             paint_label_pill(canvas, [sx + card_w / 2.0, sy + card_h - 78.0], *st, lbl, time_s, dark);
         }
         let title = if *st == BuddyState::Error { "Error" } else { lbl };
-        canvas.draw_text(title, sx + 10.0, sy + card_h - 52.0, card_w - 20.0, 18.0, TypeStyle::Headline, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
-        canvas.draw_text(sub, sx + 10.0, sy + card_h - 32.0, card_w - 20.0, 20.0, TypeStyle::Callout, palette::INK2.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text(
+            title,
+            sx + 10.0,
+            sy + card_h - 52.0,
+            card_w - 20.0,
+            18.0,
+            TypeStyle::Headline,
+            palette::INK.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
+        canvas.draw_text(
+            sub,
+            sx + 10.0,
+            sy + card_h - 32.0,
+            card_w - 20.0,
+            20.0,
+            TypeStyle::Callout,
+            palette::INK2.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
     }
 }
 
@@ -169,7 +264,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(0)
         }
         WM_DESTROY => {
-            unsafe { let _ = KillTimer(Some(hwnd), 1); }
+            unsafe {
+                let _ = KillTimer(Some(hwnd), 1);
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

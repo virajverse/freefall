@@ -7,16 +7,16 @@ use std::cell::RefCell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassW, SW_SHOW,
-    SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_PAINT, WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassW, SW_SHOW, SetForegroundWindow,
+    ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_CAPTION,
+    WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
 use super::components::{HitList, paint_drop_mark, paint_primary_button, paint_secondary_button};
 use super::d2d::{
-    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, style_window_frame,
-    window_outer_size, with_d2d, work_area,
+    AlignH, AlignV, Canvas, LayeredSurface, apply_window_icon, style_window_frame, window_outer_size, with_d2d,
+    work_area,
 };
 use super::dpapi_keys::data_dir;
 use super::state::{CaptureScopeMode, TaskRecord, active_theme_mode};
@@ -95,48 +95,46 @@ pub fn open_share_dialog(record: &TaskRecord, on_copy: impl FnMut(&str) + 'stati
         }
         return;
     }
-    SHARE.with(|c| {
-        unsafe {
-            let class = w!("FreefallShare");
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(share_wndproc),
-                lpszClassName: class,
-                ..Default::default()
-            };
-            let _ = RegisterClassW(&wc);
-            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
-            let ex = WINDOW_EX_STYLE(0);
-            let (w, h) = window_outer_size(500, 400, style, ex);
-            let wa = work_area();
-            let px = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
-            let py = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
-            if let Ok(hwnd) = CreateWindowExW(
-                ex,
-                class,
-                w!("Share / Export Run"),
-                style,
-                px,
-                py,
-                w,
-                h,
-                None,
-                None,
-                None,
-                None,
-            ) {
-                style_window_frame(hwnd, resolve_dark(active_theme_mode()));
-                apply_window_icon(hwnd);
-                *c.borrow_mut() = Some(ShareUi {
-                    hwnd,
-                    title,
-                    transcript,
-                    json_blob,
-                    note: String::new(),
-                    hovered: None,
-                    hits: HitList::default(),
-                    on_copy: on_copy_opt.take().unwrap_or_else(|| Box::new(|_| {})),
-                });
-            }
+    SHARE.with(|c| unsafe {
+        let class = w!("FreefallShare");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(share_wndproc),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+        let ex = WINDOW_EX_STYLE(0);
+        let (w, h) = window_outer_size(500, 400, style, ex);
+        let wa = work_area();
+        let px = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
+        let py = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
+        if let Ok(hwnd) = CreateWindowExW(
+            ex,
+            class,
+            w!("Share / Export Run"),
+            style,
+            px,
+            py,
+            w,
+            h,
+            None,
+            None,
+            None,
+            None,
+        ) {
+            style_window_frame(hwnd, resolve_dark(active_theme_mode()));
+            apply_window_icon(hwnd);
+            *c.borrow_mut() = Some(ShareUi {
+                hwnd,
+                title,
+                transcript,
+                json_blob,
+                note: String::new(),
+                hovered: None,
+                hits: HitList::default(),
+                on_copy: on_copy_opt.take().unwrap_or_else(|| Box::new(|_| {})),
+            });
         }
     });
 }
@@ -151,21 +149,88 @@ fn paint_share(canvas: &Canvas, w: f32, h: f32, dark: bool) {
         st.hits.clear();
         let pad = 20.0;
         paint_drop_mark(canvas, pad, 18.0, 18.0, dark);
-        canvas.draw_text(&st.title, pad + 26.0, 16.0, w - pad * 2.0 - 26.0, 22.0, TypeStyle::Title, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text(
+            &st.title,
+            pad + 26.0,
+            16.0,
+            w - pad * 2.0 - 26.0,
+            22.0,
+            TypeStyle::Title,
+            palette::INK.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
 
-        canvas.fill_round_rect(pad, 52.0, w - pad * 2.0, h - 118.0, radius::CARD, palette::SURFACE_SUNKEN.resolve(dark));
-        canvas.draw_text(&st.transcript, pad + 12.0, 62.0, w - pad * 2.0 - 24.0, h - 138.0, TypeStyle::Mono, palette::INK.resolve(dark), AlignH::Left, AlignV::Top, true);
+        canvas.fill_round_rect(
+            pad,
+            52.0,
+            w - pad * 2.0,
+            h - 118.0,
+            radius::CARD,
+            palette::SURFACE_SUNKEN.resolve(dark),
+        );
+        canvas.draw_text(
+            &st.transcript,
+            pad + 12.0,
+            62.0,
+            w - pad * 2.0 - 24.0,
+            h - 138.0,
+            TypeStyle::Mono,
+            palette::INK.resolve(dark),
+            AlignH::Left,
+            AlignV::Top,
+            true,
+        );
 
         if !st.note.is_empty() {
-            canvas.draw_text(&st.note, pad, h - 58.0, w - pad * 2.0, 16.0, TypeStyle::Caption, palette::LANDED.resolve(dark), AlignH::Left, AlignV::Center, false);
+            canvas.draw_text(
+                &st.note,
+                pad,
+                h - 58.0,
+                w - pad * 2.0,
+                16.0,
+                TypeStyle::Caption,
+                palette::LANDED.resolve(dark),
+                AlignH::Left,
+                AlignV::Center,
+                false,
+            );
         }
 
         let by = h - 40.0;
-        paint_secondary_button(canvas, pad, by, 130.0, 28.0, "Copy Transcript", st.hovered == Some(ShareHit::CopyTranscript), dark);
+        paint_secondary_button(
+            canvas,
+            pad,
+            by,
+            130.0,
+            28.0,
+            "Copy Transcript",
+            st.hovered == Some(ShareHit::CopyTranscript),
+            dark,
+        );
         st.hits.push(pad, by, 130.0, 28.0, ShareHit::CopyTranscript);
-        paint_secondary_button(canvas, pad + 138.0, by, 120.0, 28.0, "Export JSON…", st.hovered == Some(ShareHit::ExportJson), dark);
+        paint_secondary_button(
+            canvas,
+            pad + 138.0,
+            by,
+            120.0,
+            28.0,
+            "Export JSON…",
+            st.hovered == Some(ShareHit::ExportJson),
+            dark,
+        );
         st.hits.push(pad + 138.0, by, 120.0, 28.0, ShareHit::ExportJson);
-        paint_primary_button(canvas, w - pad - 82.0, by, 82.0, 28.0, "Done", st.hovered == Some(ShareHit::Close), dark);
+        paint_primary_button(
+            canvas,
+            w - pad - 82.0,
+            by,
+            82.0,
+            28.0,
+            "Done",
+            st.hovered == Some(ShareHit::Close),
+            dark,
+        );
         st.hits.push(w - pad - 82.0, by, 82.0, 28.0, ShareHit::Close);
     });
 }
@@ -186,7 +251,9 @@ extern "system" fn share_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 false
             });
             if ch {
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
@@ -199,7 +266,10 @@ extern "system" fn share_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                     let payload = SHARE.with(|c| {
                         c.borrow_mut().as_mut().map(|s| {
                             s.note = "Copied transcript to clipboard.".into();
-                            (s.transcript.clone(), std::mem::replace(&mut s.on_copy, Box::new(|_| {})))
+                            (
+                                s.transcript.clone(),
+                                std::mem::replace(&mut s.on_copy, Box::new(|_| {})),
+                            )
                         })
                     });
                     if let Some((t, mut cb)) = payload {
@@ -210,7 +280,9 @@ extern "system" fn share_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             }
                         });
                     }
-                    unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                 }
                 Some(ShareHit::ExportJson) => {
                     SHARE.with(|c| {
@@ -221,7 +293,9 @@ extern "system" fn share_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             }
                         }
                     });
-                    unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                 }
                 Some(ShareHit::Close) => unsafe {
                     let _ = DestroyWindow(hwnd);

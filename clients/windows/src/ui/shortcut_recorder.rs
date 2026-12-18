@@ -11,6 +11,7 @@ use super::theme::{TypeStyle, palette, radius};
 pub struct ShortcutRecorder {
     pub recording_open: bool,
     pub recording_talk: bool,
+    pub recording_stop: bool,
     pub error: Option<String>,
 }
 
@@ -52,9 +53,22 @@ impl ShortcutRecorder {
         dark: bool,
     ) -> [f32; 4] {
         canvas.fill_round_rect(x, y, w, 40.0, radius::FIELD, palette::SURFACE_SUNKEN.resolve(dark));
-        canvas.draw_text(title, x + 14.0, y, 200.0, 40.0, TypeStyle::Body, palette::INK.resolve(dark), AlignH::Left, AlignV::Center, false);
+        canvas.draw_text(
+            title,
+            x + 14.0,
+            y,
+            200.0,
+            40.0,
+            TypeStyle::Body,
+            palette::INK.resolve(dark),
+            AlignH::Left,
+            AlignV::Center,
+            false,
+        );
         let shown = if recording { "Press shortcut…" } else { value };
-        let (tw, _) = canvas.ctx.measure_text(shown, TypeStyle::Mono.size(), TypeStyle::Mono.weight(), true, 240.0);
+        let (tw, _) = canvas
+            .ctx
+            .measure_text(shown, TypeStyle::Mono.size(), TypeStyle::Mono.weight(), true, 240.0);
         let pill_w = (tw + 12.0).max(22.0);
         let kx = x + w - 14.0 - pill_w;
         let _ = paint_keycap(canvas, kx, y + 10.0, shown, recording, dark);

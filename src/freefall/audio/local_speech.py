@@ -6,10 +6,10 @@ A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
 
-Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
-brain ships with it (hashed in scripts/brain-lock.txt) and install.sh adds it
-on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
-the model files are downloaded, each checked against its SHA-256.
+Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). The macOS and
+Windows installers ship with it, hash-locked in their brain lock files.
+Nothing installs Python packages at runtime: only model files are downloaded,
+each checked against its SHA-256.
 """
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ UNSUPPORTED = (
 
 
 NO_RUNTIME = (
-    "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+    "On-device speech is not part of this brain (the local-stt extra). Install Freefall with its "
+    "official installer, or add the local-stt extra to this Python environment."
 )
 
 

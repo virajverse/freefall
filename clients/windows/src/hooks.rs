@@ -53,6 +53,8 @@ pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        x: None,
+        y: None,
     };
     [esc(t), esc(t + 0.01)]
 }
@@ -81,11 +83,17 @@ pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent>
         kind,
         tag: extra as i64,
         t,
+        x: None,
+        y: None,
     })
 }
 
 /// MSLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
 pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
+    mouse_at(wparam, extra, t, None, None)
+}
+
+pub fn mouse_at(wparam: u32, extra: usize, t: f64, x: Option<f64>, y: Option<f64>) -> Option<UserEvent> {
     let kind = match wparam {
         WM_MOUSEMOVE => UserEventKind::MouseMove,
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => UserEventKind::MouseDown,
@@ -97,6 +105,8 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
         kind,
         tag: extra as i64,
         t,
+        x,
+        y,
     })
 }
 

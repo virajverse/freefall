@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use freefall_client_core::draw::{AnswerBlock, DrawItem, DrawShape};
 use freefall_client_core::draw_geometry::{
-    Pt, Rect, arrow_control, head_angle, head_corners, place_card, rect_contains, rect_inset,
-    rect_max_x, rect_max_y, rect_mid_x, rect_mid_y, smooth_segments,
+    Pt, Rect, arrow_control, head_angle, head_corners, place_card, rect_contains, rect_inset, rect_max_x, rect_max_y,
+    rect_mid_x, rect_mid_y, smooth_segments,
 };
 
 use super::d2d::{AlignH, AlignV, Canvas};
@@ -61,11 +61,17 @@ pub fn label_anchor(item: &DrawItem, bounds: Option<Rect>, measure: impl Fn(&str
             [a[0], if up { a[1] - sh - 8.0 } else { a[1] + 8.0 }]
         }
         DrawShape::Step => {
-            let left = [p.anchor[0] - metrics::BADGE / 2.0 - 6.0 - sw / 2.0, p.anchor[1] - sh / 2.0];
+            let left = [
+                p.anchor[0] - metrics::BADGE / 2.0 - 6.0 - sw / 2.0,
+                p.anchor[1] - sh / 2.0,
+            ];
             if bounds.is_none_or(|b| left[0] - sw / 2.0 >= b[0] + 8.0) {
                 left
             } else {
-                [p.anchor[0] + metrics::BADGE / 2.0 + 6.0 + sw / 2.0, p.anchor[1] - sh / 2.0]
+                [
+                    p.anchor[0] + metrics::BADGE / 2.0 + 6.0 + sw / 2.0,
+                    p.anchor[1] - sh / 2.0,
+                ]
             }
         }
         _ => {
@@ -99,17 +105,10 @@ pub fn close_rect(item: &DrawItem) -> Rect {
     ]
 }
 
-pub fn card_rect(
-    item: &DrawItem,
-    bounds: Rect,
-    pointer: Pt,
-    measure: impl Fn(&str, f32, f32) -> (f32, f32),
-) -> Rect {
+pub fn card_rect(item: &DrawItem, bounds: Rect, pointer: Pt, measure: impl Fn(&str, f32, f32) -> (f32, f32)) -> Rect {
     let text = item.spec.text.as_deref().unwrap_or("");
     if item.spec.shape == DrawShape::Answer {
-        let (_, th) = measure(text, 13.0, (metrics::ANSWER_WIDTH - 28.0) as f32);
-        let nl = text.matches('\n').count() as f64;
-        let h = (th as f64 + 60.0 + 8.0 * nl).min(metrics::ANSWER_MAX_HEIGHT);
+        let h = answer_card_height(text, metrics::ANSWER_WIDTH as f32, &measure);
         let target = if item.spec.nums.is_empty() && item.spec.element.is_none() {
             None
         } else if item.on_element {
@@ -126,10 +125,21 @@ pub fn card_rect(
         th as f64 + 22.0 + metrics::CARD_HEADER,
     ];
     let a = item.place.anchor;
-    place_card(size, Some([a[0] - 1.0, a[1] - 1.0, 2.0, 2.0]), pointer, bounds, 8.0, 8.0)
+    place_card(
+        size,
+        Some([a[0] - 1.0, a[1] - 1.0, 2.0, 2.0]),
+        pointer,
+        bounds,
+        8.0,
+        8.0,
+    )
 }
 
-pub fn solids(item: &DrawItem, bounds: Option<Rect>, measure: impl Fn(&str, f32, f32) -> (f32, f32) + Copy) -> Vec<Rect> {
+pub fn solids(
+    item: &DrawItem,
+    bounds: Option<Rect>,
+    measure: impl Fn(&str, f32, f32) -> (f32, f32) + Copy,
+) -> Vec<Rect> {
     let a = item.place.anchor;
     match item.spec.shape {
         DrawShape::Step => {
@@ -409,7 +419,13 @@ fn paint_item(
         DrawShape::Text => {
             let p = loc(item.place.anchor);
             let txt = item.spec.text.as_deref().unwrap_or("");
-            paint_f_mark(canvas, p[0] + metrics::MARK as f32 / 2.0, p[1], color, Rgba::WHITE.with_alpha(alpha));
+            paint_f_mark(
+                canvas,
+                p[0] + metrics::MARK as f32 / 2.0,
+                p[1],
+                color,
+                Rgba::WHITE.with_alpha(alpha),
+            );
             canvas.draw_text_custom(
                 txt,
                 p[0] + metrics::MARK_SPAN as f32 + 1.0,
@@ -568,7 +584,20 @@ fn paint_item(
 fn paint_f_mark(canvas: &Canvas, cx: f32, cy: f32, disc: Rgba, ink: Rgba) {
     let r = metrics::MARK as f32 / 2.0;
     canvas.fill_circle(cx, cy, r, disc);
-    canvas.draw_text_custom("F", cx - r, cy - r, r * 2.0, r * 2.0, 9.5, 800, false, ink, AlignH::Center, AlignV::Center, false);
+    canvas.draw_text_custom(
+        "F",
+        cx - r,
+        cy - r,
+        r * 2.0,
+        r * 2.0,
+        9.5,
+        800,
+        false,
+        ink,
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 }
 
 fn paint_pill(
@@ -588,7 +617,13 @@ fn paint_pill(
     canvas.fill_round_rect(x, y, w, h, h / 2.0, color.with_alpha(alpha));
     canvas.stroke_round_rect(x, y, w, h, h / 2.0, Rgba::WHITE.with_alpha(0.85 * alpha), 1.0);
     let mx = x + 8.0 + metrics::MARK as f32 / 2.0;
-    paint_f_mark(canvas, mx, y + h / 2.0, Rgba::WHITE.with_alpha(alpha), color.with_alpha(alpha));
+    paint_f_mark(
+        canvas,
+        mx,
+        y + h / 2.0,
+        Rgba::WHITE.with_alpha(alpha),
+        color.with_alpha(alpha),
+    );
     canvas.draw_text_custom(
         text,
         x + 8.0 + metrics::MARK_SPAN as f32 + 2.0,
@@ -633,9 +668,36 @@ fn paint_connector(canvas: &Canvas, item: &DrawItem, card: Rect, ox: f64, oy: f6
 
 fn paint_note_card(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, text: &str, accent: Rgba, alpha: f32, dark: bool) {
     let (sc, sw) = surface_stroke(dark);
-    canvas.floating_surface(x, y, w, h, radius::CARD, surface_fill(dark).with_alpha(alpha), sc.with_alpha(alpha), sw);
-    canvas.fill_round_rect(x + 4.0, y + 8.0, 3.0, (h - 16.0).max(8.0), 1.5, accent.with_alpha(alpha));
-    canvas.draw_text("Freefall", x + 14.0, y + 10.0, w - 28.0, 16.0, TypeStyle::Caption, palette::INK2.resolve(dark).with_alpha(alpha), AlignH::Left, AlignV::Center, false);
+    canvas.floating_surface(
+        x,
+        y,
+        w,
+        h,
+        radius::CARD,
+        surface_fill(dark).with_alpha(alpha),
+        sc.with_alpha(alpha),
+        sw,
+    );
+    canvas.fill_round_rect(
+        x + 4.0,
+        y + 8.0,
+        3.0,
+        (h - 16.0).max(8.0),
+        1.5,
+        accent.with_alpha(alpha),
+    );
+    canvas.draw_text(
+        "Freefall",
+        x + 14.0,
+        y + 10.0,
+        w - 28.0,
+        16.0,
+        TypeStyle::Caption,
+        palette::INK2.resolve(dark).with_alpha(alpha),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
     canvas.draw_text_custom(
         text,
         x + 14.0,
@@ -652,22 +714,75 @@ fn paint_note_card(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, text: &str, 
     );
 }
 
-fn paint_answer_card(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, text: &str, accent: Rgba, alpha: f32, dark: bool) {
+fn paint_answer_card(
+    canvas: &Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    text: &str,
+    accent: Rgba,
+    alpha: f32,
+    dark: bool,
+) {
     let (sc, sw) = surface_stroke(dark);
-    canvas.floating_surface(x, y, w, h, radius::BUBBLE, surface_fill(dark).with_alpha(alpha), sc.with_alpha(alpha), sw);
+    canvas.floating_surface(
+        x,
+        y,
+        w,
+        h,
+        radius::BUBBLE,
+        surface_fill(dark).with_alpha(alpha),
+        sc.with_alpha(alpha),
+        sw,
+    );
     canvas.fill_circle(x + 18.0, y + 19.0, 5.0, accent.with_alpha(alpha));
-    canvas.draw_text("Freefall", x + 28.0, y + 10.0, 120.0, 18.0, TypeStyle::Caption, palette::INK2.resolve(dark).with_alpha(alpha), AlignH::Left, AlignV::Center, false);
+    canvas.draw_text(
+        "Freefall",
+        x + 28.0,
+        y + 10.0,
+        120.0,
+        18.0,
+        TypeStyle::Caption,
+        palette::INK2.resolve(dark).with_alpha(alpha),
+        AlignH::Left,
+        AlignV::Center,
+        false,
+    );
 
     // Copy & Close pills
     let ink = palette::INK.resolve(dark);
     let ink2 = palette::INK2.resolve(dark);
     canvas.fill_round_rect(x + w - 84.0, y + 9.0, 48.0, 22.0, 11.0, ink.with_alpha(0.07 * alpha));
-    canvas.draw_text("Copy", x + w - 84.0, y + 9.0, 48.0, 22.0, TypeStyle::Caption, ink2.with_alpha(alpha), AlignH::Center, AlignV::Center, false);
+    canvas.draw_text(
+        "Copy",
+        x + w - 84.0,
+        y + 9.0,
+        48.0,
+        22.0,
+        TypeStyle::Caption,
+        ink2.with_alpha(alpha),
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
     canvas.fill_round_rect(x + w - 32.0, y + 9.0, 22.0, 22.0, 11.0, ink.with_alpha(0.07 * alpha));
-    canvas.draw_text("×", x + w - 32.0, y + 9.0, 22.0, 22.0, TypeStyle::Label, ink2.with_alpha(alpha), AlignH::Center, AlignV::Center, false);
+    canvas.draw_text(
+        "×",
+        x + w - 32.0,
+        y + 9.0,
+        22.0,
+        22.0,
+        TypeStyle::Label,
+        ink2.with_alpha(alpha),
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 
     let mut cy = y + 38.0;
     let max_y = y + h - 12.0;
+    let ink_a = ink.with_alpha(alpha);
     for block in AnswerBlock::parse(text) {
         if cy >= max_y {
             break;
@@ -675,39 +790,254 @@ fn paint_answer_card(canvas: &Canvas, x: f32, y: f32, w: f32, h: f32, text: &str
         match block {
             AnswerBlock::Heading(level, t) => {
                 let sz = if level == 1 { 15.0 } else { 13.5 };
-                let (_, bh) = canvas.ctx.measure_text(&t, sz, 600, false, w - 28.0);
-                canvas.draw_text_custom(&t, x + 14.0, cy, w - 28.0, bh + 4.0, sz, 600, false, ink.with_alpha(alpha), AlignH::Left, AlignV::Top, true);
+                let bh = paint_inline(canvas, &t, x + 14.0, cy, w - 28.0, sz, 600, ink_a, sz * 1.38);
                 cy += bh + 8.0;
             }
             AnswerBlock::Paragraph(t) => {
-                let (_, bh) = canvas.ctx.measure_text(&t, 13.0, 400, false, w - 28.0);
-                canvas.draw_text_custom(&t, x + 14.0, cy, w - 28.0, bh + 2.0, 13.0, 400, false, ink.with_alpha(alpha), AlignH::Left, AlignV::Top, true);
+                let bh = paint_inline(canvas, &t, x + 14.0, cy, w - 28.0, 13.0, 400, ink_a, 18.0);
                 cy += bh + 8.0;
             }
             AnswerBlock::Bullet(t) => {
-                canvas.fill_circle(x + 17.0, cy + 7.5, 2.5, accent.with_alpha(alpha));
-                let (_, bh) = canvas.ctx.measure_text(&t, 13.0, 400, false, w - 42.0);
-                canvas.draw_text_custom(&t, x + 26.0, cy, w - 40.0, bh + 2.0, 13.0, 400, false, ink.with_alpha(alpha), AlignH::Left, AlignV::Top, true);
+                canvas.fill_circle(x + 17.0, cy + 7.0, 2.5, accent.with_alpha(alpha));
+                let bh = paint_inline(canvas, &t, x + 26.0, cy, w - 40.0, 13.0, 400, ink_a, 18.0);
                 cy += bh + 7.0;
             }
             AnswerBlock::Numbered(n, t) => {
-                canvas.fill_circle(x + 22.0, cy + 8.5, 9.0, accent.with_alpha(alpha));
-                canvas.draw_text_custom(&n.to_string(), x + 13.0, cy, 18.0, 17.0, 11.0, 700, false, Rgba::WHITE.with_alpha(alpha), AlignH::Center, AlignV::Center, false);
-                let (_, bh) = canvas.ctx.measure_text(&t, 13.0, 400, false, w - 48.0);
-                canvas.draw_text_custom(&t, x + 36.0, cy, w - 50.0, bh + 2.0, 13.0, 400, false, ink.with_alpha(alpha), AlignH::Left, AlignV::Top, true);
-                cy += bh + 7.0;
+                canvas.fill_circle(x + 22.0, cy + 9.0, 9.0, accent.with_alpha(alpha));
+                canvas.draw_text_custom(
+                    &n.to_string(),
+                    x + 13.0,
+                    cy,
+                    18.0,
+                    18.0,
+                    11.0,
+                    700,
+                    false,
+                    Rgba::WHITE.with_alpha(alpha),
+                    AlignH::Center,
+                    AlignV::Center,
+                    false,
+                );
+                let bh = paint_inline(canvas, &t, x + 36.0, cy, w - 50.0, 13.0, 400, ink_a, 18.0);
+                cy += bh.max(18.0) + 7.0;
             }
             AnswerBlock::Code(t) => {
                 let (_, bh) = canvas.ctx.measure_text(&t, 11.0, 400, true, w - 44.0);
                 let ch = bh + 16.0;
-                canvas.fill_round_rect(x + 14.0, cy, w - 28.0, ch, 6.0, palette::SURFACE_SUNKEN.resolve(dark).with_alpha(alpha));
-                canvas.draw_text(&t, x + 22.0, cy + 8.0, w - 44.0, bh + 2.0, TypeStyle::Mono, ink.with_alpha(alpha), AlignH::Left, AlignV::Top, true);
+                canvas.fill_round_rect(
+                    x + 14.0,
+                    cy,
+                    w - 28.0,
+                    ch,
+                    6.0,
+                    palette::SURFACE_SUNKEN.resolve(dark).with_alpha(alpha),
+                );
+                canvas.draw_text(
+                    &t,
+                    x + 22.0,
+                    cy + 8.0,
+                    w - 44.0,
+                    bh + 2.0,
+                    TypeStyle::Mono,
+                    ink.with_alpha(alpha),
+                    AlignH::Left,
+                    AlignV::Top,
+                    true,
+                );
                 cy += ch + 8.0;
             }
             AnswerBlock::Rule => {
-                canvas.fill_rect(x + 14.0, cy + 3.0, w - 28.0, 1.0, palette::HAIRLINE.resolve(dark).with_alpha(alpha));
+                canvas.fill_rect(
+                    x + 14.0,
+                    cy + 3.0,
+                    w - 28.0,
+                    1.0,
+                    palette::HAIRLINE.resolve(dark).with_alpha(alpha),
+                );
                 cy += 8.0;
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ inline markdown
+
+#[derive(Debug, Clone)]
+struct InlineToken {
+    text: String,
+    bold: bool,
+    code: bool,
+    space_after: bool,
+}
+
+/// Split inline markdown (`**bold**`, `*italic*`, `` `code` ``) into styled words.
+/// Unknown or unmatched markers stay as plain text, like the macOS `AttributedString` path.
+fn inline_tokens(input: &str) -> Vec<InlineToken> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut spans: Vec<(String, bool, bool)> = Vec::new();
+    let mut buf = String::new();
+    let mut bold = false;
+    let mut italic = false;
+    let mut code = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if code {
+            if c == '`' {
+                spans.push((std::mem::take(&mut buf), bold, true));
+                code = false;
+            } else {
+                buf.push(c);
+            }
+            i += 1;
+        } else if c == '`' {
+            if !buf.is_empty() {
+                spans.push((std::mem::take(&mut buf), bold || italic, false));
+            }
+            code = true;
+            i += 1;
+        } else if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            if !buf.is_empty() {
+                spans.push((std::mem::take(&mut buf), bold || italic, false));
+            }
+            bold = !bold;
+            i += 2;
+        } else if c == '*' {
+            if !buf.is_empty() {
+                spans.push((std::mem::take(&mut buf), bold || italic, false));
+            }
+            italic = !italic;
+            i += 1;
+        } else {
+            buf.push(c);
+            i += 1;
+        }
+    }
+    if !buf.is_empty() {
+        spans.push((buf, bold || italic, code));
+    }
+    let mut tokens = Vec::new();
+    for (text, is_bold, is_code) in spans {
+        let mut word = String::new();
+        for c in text.chars() {
+            if c == ' ' || c == '\t' || c == '\n' {
+                if !word.is_empty() {
+                    tokens.push(InlineToken {
+                        text: std::mem::take(&mut word),
+                        bold: is_bold,
+                        code: is_code,
+                        space_after: true,
+                    });
+                } else if let Some(last) = tokens.last_mut() {
+                    last.space_after = true;
+                }
+            } else {
+                word.push(c);
+            }
+        }
+        if !word.is_empty() {
+            tokens.push(InlineToken {
+                text: word,
+                bold: is_bold,
+                code: is_code,
+                space_after: false,
+            });
+        }
+    }
+    tokens
+}
+
+/// Visible text with inline markdown markers removed.
+pub fn strip_inline_markdown(input: &str) -> String {
+    let mut out = String::new();
+    for tok in inline_tokens(input) {
+        out.push_str(&tok.text);
+        if tok.space_after {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Draw wrapped text with **bold** and `code` styling. Returns the height used.
+fn paint_inline(
+    canvas: &Canvas,
+    input: &str,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    size: f32,
+    base_weight: u32,
+    color: Rgba,
+    line_h: f32,
+) -> f32 {
+    let tokens = inline_tokens(input);
+    if tokens.is_empty() {
+        return line_h;
+    }
+    let mut cx = x;
+    let mut line = 0u32;
+    let mut line_has = false;
+    for tok in &tokens {
+        let sz = if tok.code { size * 0.94 } else { size };
+        let weight = if tok.bold { 700 } else { base_weight };
+        let (ww, _) = canvas.ctx.measure_text(&tok.text, sz, weight, tok.code, 10000.0);
+        if line_has && cx + ww > x + max_w + 0.5 {
+            line += 1;
+            cx = x;
+            line_has = false;
+        }
+        let ty = y + line as f32 * line_h;
+        canvas.draw_text_custom(
+            &tok.text,
+            cx,
+            ty,
+            ww + 4.0,
+            line_h + 2.0,
+            sz,
+            weight,
+            tok.code,
+            color,
+            AlignH::Left,
+            AlignV::Top,
+            false,
+        );
+        cx += ww;
+        line_has = true;
+        if tok.space_after {
+            let (sw, _) = canvas.ctx.measure_text(" ", sz, weight, tok.code, 10000.0);
+            cx += sw.max(2.0);
+        }
+    }
+    (line + 1) as f32 * line_h
+}
+
+/// Height of the answer card, measured block by block so the card fits its text.
+fn answer_card_height(text: &str, card_w: f32, measure: impl Fn(&str, f32, f32) -> (f32, f32)) -> f64 {
+    let mut h = 38.0f32;
+    for block in AnswerBlock::parse(text) {
+        h += match block {
+            AnswerBlock::Heading(level, t) => {
+                let sz = if level == 1 { 15.0 } else { 13.5 };
+                let plain = strip_inline_markdown(&t);
+                measure(&plain, sz, card_w - 28.0).1.max(sz * 1.38) + 8.0
+            }
+            AnswerBlock::Paragraph(t) => {
+                let plain = strip_inline_markdown(&t);
+                measure(&plain, 13.0, card_w - 28.0).1.max(18.0) + 8.0
+            }
+            AnswerBlock::Bullet(t) => {
+                let plain = strip_inline_markdown(&t);
+                measure(&plain, 13.0, card_w - 40.0).1.max(18.0) + 7.0
+            }
+            AnswerBlock::Numbered(_, t) => {
+                let plain = strip_inline_markdown(&t);
+                measure(&plain, 13.0, card_w - 50.0).1.max(18.0) + 7.0
+            }
+            AnswerBlock::Code(t) => measure(&t, 11.0, card_w - 44.0).1.max(14.0) + 16.0 + 8.0,
+            AnswerBlock::Rule => 8.0,
+        };
+    }
+    h += 12.0;
+    (h as f64).clamp(80.0, metrics::ANSWER_MAX_HEIGHT)
 }

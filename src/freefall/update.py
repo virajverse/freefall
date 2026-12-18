@@ -18,8 +18,11 @@ What makes an update trusted:
 3. The installer's size is a hard cap while streaming, and its SHA-256 must
    match the manifest before the file is kept.
 4. Every request and every redirect goes over HTTPS to a GitHub host only.
+5. Before a Windows MSI is started, the UI verifies its Authenticode signer
+   against the manifest's `publisher` (certificate subject or thumbprint) and
+   checks its SHA-256 again.
 
-Shared by the Mac app and later the Windows and Linux clients.
+Shared by the Mac, Windows, and Linux clients.
 """
 
 from __future__ import annotations

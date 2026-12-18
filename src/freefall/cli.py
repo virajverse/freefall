@@ -1286,7 +1286,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
         sp.add_argument(
-            "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
+            "--exclude-app", action="append", metavar="APP_ID", help="hide an app from capture (macOS bundle id; Windows executable name or full image path)"
         )
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
 
@@ -1667,7 +1667,7 @@ def cmd_speech_model(args):
     """Short lines Freefall.app reads. status: "unavailable" (wrong Python), or
     "needs-runtime" if the local-stt extra is missing, then "<spec>
     ready|missing" per model. install: "progress 0.42" lines, then "ready"
-    or "error <why>". The local-stt extra ships with the brain; nothing here
+    or "error <why>". Official app installers ship the local-stt extra; nothing here
     installs Python packages."""
     import signal
     import threading

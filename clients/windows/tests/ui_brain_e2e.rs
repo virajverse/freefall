@@ -21,30 +21,14 @@ fn ui_brain_events_and_app_state_flow() {
 
     let tmp_dir = std::env::temp_dir().join(format!("ff-ui-e2e-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp_dir);
-    let mut app = AppState {
-        settings: Settings::default(),
-        settings_path: tmp_dir.join("settings.json"),
-        history_path: tmp_dir.join("history.json"),
-        status: freefall_windows::ui::view_state::ConnectionStatus::Connected,
-        label: freefall_client_core::buddy::BuddyState::Idle,
-        tasks: Vec::new(),
-        draft: String::new(),
-        listening: false,
-        live: false,
-        live_detail: None,
-        answer: None,
-        answer_note: None,
-        answer_is_problem: false,
-        brain_session: Some("s1".into()),
-        brain_provider: "fake:demo".into(),
-        brain_note: None,
-        update_note: None,
-        shortcut_note: None,
-        talk_moved_note: None,
-        model_offer: None,
-        pending_confirm: None,
-        needs_drive_consent_prompt: false,
-    };
+    let mut app = AppState::load_default();
+    app.settings = Settings::default();
+    app.settings_path = tmp_dir.join("settings.json");
+    app.history_path = tmp_dir.join("history.json");
+    app.tasks = Vec::new();
+    app.status = freefall_windows::ui::view_state::ConnectionStatus::Connected;
+    app.brain_session = Some("s1".into());
+    app.brain_provider = "fake:demo".into();
 
     // Drive without consent is rejected and marks consent prompt needed.
     assert!(app.set_mode(Mode::Drive).is_err());

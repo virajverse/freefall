@@ -7,7 +7,7 @@
   installs the MSI silently and checks:
   - Apps and features lists Freefall (an uninstall entry named Freefall, with
     its version and the uninstall command);
-  - the Start menu entry "Freefall" points at freefall.cmd in the install folder;
+  - the Start menu entry "Freefall" points at the installed native UI;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
@@ -65,7 +65,7 @@ if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($E
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "bin\freefall-ui.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
@@ -107,13 +107,56 @@ if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "freefall.cmd"
+$Want = Join-Path $InstallDir "bin\freefall-ui.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
 
+$UiOutput = & $Want --self-test | Out-String
+if ($LASTEXITCODE -ne 0 -or $UiOutput -notmatch "Theme tokens" -or $UiOutput -notmatch "Windows DPAPI KeyStore: ok") {
+  throw "the installed native UI failed its self-test: $UiOutput"
+}
+Write-Host "installed native UI self-test: PASS"
+
+$ArpLocation = if ($Entry.PSObject.Properties['InstallLocation']) { $Entry.InstallLocation } else { '' }
+if (-not $ArpLocation -or -not ([IO.Path]::GetFullPath($ArpLocation).TrimEnd('\') -ieq [IO.Path]::GetFullPath($InstallDir).TrimEnd('\'))) {
+  throw "Apps and features has install location '$ArpLocation', expected '$InstallDir'"
+}
+
+# The updater uses these same MSI APIs and the package UpgradeCode to verify
+# that the running freefall-ui.exe is the registered Program Files install.
+if (-not ([System.Management.Automation.PSTypeName]'FreefallMsiApi').Type) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class FreefallMsiApi {
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, EntryPoint = "MsiEnumRelatedProductsW")]
+    public static extern uint EnumRelatedProducts(string upgradeCode, uint reserved, uint index, StringBuilder productCode);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, EntryPoint = "MsiGetProductInfoW")]
+    public static extern uint GetProductInfo(string productCode, string property, StringBuilder value, ref uint chars);
+}
+'@
+}
+$ProductCode = New-Object Text.StringBuilder 39
+$ProductResult = [FreefallMsiApi]::EnumRelatedProducts('{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}', 0, 0, $ProductCode)
+if ($ProductResult -ne 0) { throw "Windows Installer could not enumerate Freefall product (code $ProductResult)" }
+$MsiLocation = New-Object Text.StringBuilder 32768
+$MsiLocationChars = [uint32]($MsiLocation.Capacity - 1)
+$LocationResult = [FreefallMsiApi]::GetProductInfo($ProductCode.ToString(), 'InstallLocation', $MsiLocation, [ref]$MsiLocationChars)
+if ($LocationResult -ne 0 -or -not ([IO.Path]::GetFullPath($MsiLocation.ToString()).TrimEnd('\') -ieq [IO.Path]::GetFullPath($InstallDir).TrimEnd('\'))) {
+  throw "Windows Installer product location '$($MsiLocation.ToString())' does not match '$InstallDir' (code $LocationResult)"
+}
+Write-Host "Windows Installer install location: $($MsiLocation.ToString())"
+
 $Python = Join-Path $InstallDir "brain\python\python.exe"
-& $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
+& $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities, edge_tts, speech_recognition; print('installed brain and voice engines import')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
+$VoiceJson = & $Python -I -B -m freefall.audio.tts --status | Out-String
+if ($LASTEXITCODE -ne 0) { throw "installed voice status command failed: $VoiceJson" }
+$VoiceStatus = $VoiceJson | ConvertFrom-Json
+if (-not $VoiceStatus.edge_tts -or -not $VoiceStatus.speech_recognition) {
+  throw "installed voice engines are unavailable: $VoiceJson"
+}
 
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")

@@ -9,13 +9,43 @@ use super::onboarding_style::{paint_choice_card, paint_status_tag};
 use super::theme::{TypeStyle, palette};
 
 pub const MODEL_CHOICES: &[(&str, &str, &str, &str)] = &[
-    ("openrouter:google/gemini-3.1-flash-lite", "openrouter", "OpenRouter", "One key for Gemini, Claude, GPT"),
+    (
+        "openrouter:google/gemini-3.1-flash-lite",
+        "openrouter",
+        "OpenRouter",
+        "One key for Gemini, Claude, GPT",
+    ),
     ("openai:gpt-5.4", "openai", "OpenAI GPT", "Strong planning & reasoning"),
-    ("anthropic:claude-sonnet-4-6", "anthropic", "Anthropic Claude", "Accurate desktop & tool use"),
-    ("gemini:gemini-2.5-flash", "gemini", "Google Gemini", "2.5 / 3.8 Flash, Hydrogen + STT & Live"),
-    ("groq:qwen/qwen3.8-27b", "groq", "Groq Vision", "Ultra-fast Qwen vision + Whisper STT"),
-    ("ollama:qwen2.5vl", "ollama", "Local (Ollama)", "Offline on your PC — no key"),
-    ("openai-compatible:gpt-4o", "openai-compatible", "Custom / Compatible", "Custom Base URL & API key"),
+    (
+        "anthropic:claude-sonnet-4-6",
+        "anthropic",
+        "Anthropic Claude",
+        "Accurate desktop & tool use",
+    ),
+    (
+        "gemini:gemini-2.5-flash",
+        "gemini",
+        "Google Gemini",
+        "2.5 / 3.8 Flash, Hydrogen + STT & Live",
+    ),
+    (
+        "groq:qwen/qwen3.8-27b",
+        "groq",
+        "Groq Vision",
+        "Ultra-fast Qwen vision + Whisper STT",
+    ),
+    (
+        "ollama:qwen2.5vl",
+        "ollama",
+        "Local (Ollama)",
+        "Offline on your PC — no key",
+    ),
+    (
+        "openai-compatible:gpt-4o",
+        "openai-compatible",
+        "Custom / Compatible",
+        "Custom Base URL & API key",
+    ),
     ("fake:demo", "fake", "Demo (Offline)", "Try the UI with no model or key"),
 ];
 
@@ -80,9 +110,13 @@ pub fn paint_agent_step<A: Clone>(
             } else {
                 "Needs key"
             };
-            let (tw, _) = canvas
-                .ctx
-                .measure_text(badge, TypeStyle::Caption.size(), TypeStyle::Caption.weight(), false, 120.0);
+            let (tw, _) = canvas.ctx.measure_text(
+                badge,
+                TypeStyle::Caption.size(),
+                TypeStyle::Caption.weight(),
+                false,
+                120.0,
+            );
             let badge_w = tw + 18.0;
             let right_margin = if sel { 32.0 } else { 10.0 };
             paint_status_tag(canvas, cx + col_w - badge_w - right_margin, cy + 7.0, badge, ok, dark);

@@ -22,12 +22,7 @@ pub struct ShareableApp {
 /// All connected displays in physical pixel space (main monitor first).
 pub fn list_displays() -> Vec<DisplayInfo> {
     let mut found: Vec<(bool, DisplayInfo)> = Vec::new();
-    unsafe extern "system" fn cb(
-        hmon: HMONITOR,
-        _hdc: HDC,
-        _rect: *mut RECT,
-        lparam: LPARAM,
-    ) -> BOOL {
+    unsafe extern "system" fn cb(hmon: HMONITOR, _hdc: HDC, _rect: *mut RECT, lparam: LPARAM) -> BOOL {
         let out = unsafe { &mut *(lparam.0 as *mut Vec<(bool, DisplayInfo)>) };
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -50,12 +45,7 @@ pub fn list_displays() -> Vec<DisplayInfo> {
         BOOL(1)
     }
     unsafe {
-        let _ = EnumDisplayMonitors(
-            None,
-            None,
-            Some(cb),
-            LPARAM(&mut found as *mut _ as isize),
-        );
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut found as *mut _ as isize));
     }
     found.sort_by_key(|(main, d)| (!*main, d.origin[0] as i32, d.origin[1] as i32));
     found.into_iter().map(|(_, d)| d).collect()

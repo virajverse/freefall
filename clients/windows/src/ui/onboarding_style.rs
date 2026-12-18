@@ -74,15 +74,48 @@ pub fn paint_choice_card(
     );
     if selected {
         canvas.fill_circle(x + w - 18.0, y + h / 2.0, 8.0, palette::CANOPY.resolve(dark));
-        canvas.draw_line([x + w - 21.5, y + h / 2.0], [x + w - 18.5, y + h / 2.0 + 3.0], Rgba::WHITE, 1.6, false);
-        canvas.draw_line([x + w - 18.5, y + h / 2.0 + 3.0], [x + w - 14.0, y + h / 2.0 - 3.0], Rgba::WHITE, 1.6, false);
+        canvas.draw_line(
+            [x + w - 21.5, y + h / 2.0],
+            [x + w - 18.5, y + h / 2.0 + 3.0],
+            Rgba::WHITE,
+            1.6,
+            false,
+        );
+        canvas.draw_line(
+            [x + w - 18.5, y + h / 2.0 + 3.0],
+            [x + w - 14.0, y + h / 2.0 - 3.0],
+            Rgba::WHITE,
+            1.6,
+            false,
+        );
     }
 }
 
 pub fn paint_status_tag(canvas: &Canvas, x: f32, y: f32, text: &str, ok: bool, dark: bool) {
-    let col = if ok { palette::LANDED.resolve(dark) } else { palette::HOLD.resolve(dark) };
-    let (tw, _) = canvas.ctx.measure_text(text, TypeStyle::Caption.size(), TypeStyle::Caption.weight(), false, 180.0);
+    let col = if ok {
+        palette::LANDED.resolve(dark)
+    } else {
+        palette::HOLD.resolve(dark)
+    };
+    let (tw, _) = canvas.ctx.measure_text(
+        text,
+        TypeStyle::Caption.size(),
+        TypeStyle::Caption.weight(),
+        false,
+        180.0,
+    );
     let w = tw + 18.0;
     canvas.fill_round_rect(x, y, w, 20.0, 10.0, col.with_alpha(0.14));
-    canvas.draw_text(text, x, y, w, 20.0, TypeStyle::Caption, col, AlignH::Center, AlignV::Center, false);
+    canvas.draw_text(
+        text,
+        x,
+        y,
+        w,
+        20.0,
+        TypeStyle::Caption,
+        col,
+        AlignH::Center,
+        AlignV::Center,
+        false,
+    );
 }
